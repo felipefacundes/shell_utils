@@ -3,7 +3,6 @@
 # Credits: Felipe Facundes
 
 # Safe Git sync script for ~/.shell_utils
-# Includes pre-flight checks to avoid operating on a corrupted or empty repo
 
 REPO_DIR="$HOME/.shell_utils"
 COMMIT_MSG="A Dynamic Collection of Shell Scripts with Educational Purpose"
@@ -16,7 +15,7 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     exit 1
 fi
 
-# Check whether the index is readable (prevent the "unknown index entry format" error)
+# Check whether the index is readable
 if ! git status >/dev/null 2>&1; then
     echo "Error: Git index appears corrupted."
     echo "Run: rm -f .git/index && git reset"
@@ -29,16 +28,14 @@ if git ls-files -u | grep -q .; then
     exit 1
 fi
 
-# Only stage and commit when there are actual changes
-if git diff --quiet && git diff --cached --quiet; then
+# Stage everything (new, modified and deleted files)
+git add -A
+
+# Commit only if something is actually staged
+if git diff --cached --quiet; then
     echo "No changes to commit."
 else
-    git add -A
-    if ! git diff --cached --quiet; then
-        git commit -m "$COMMIT_MSG" || { echo "Commit failed."; exit 1; }
-    else
-        echo "Nothing staged after git add."
-    fi
+    git commit -m "$COMMIT_MSG" || { echo "Commit failed."; exit 1; }
 fi
 
 # Push only if there are commits ahead of the remote
