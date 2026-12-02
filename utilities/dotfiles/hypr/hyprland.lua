@@ -412,7 +412,9 @@ hl.bind(mainMod .. " + " .. mainCtr .. " + 2", hl.dsp.exec_cmd([[hyprctl keyword
 hl.bind(mainCtr .. " + " .. mainAlt .. " + W", hl.dsp.exec_cmd('~/.shell_utils/scripts/random-wallpaper -l'))
 
 -- Print
-hl.bind("Print", hl.dsp.exec_cmd('~/.shell_utils/scripts/print-screen -p -msg -beep'))
+hl.bind("Print", hl.dsp.exec_cmd([[bash -c '~/.shell_utils/scripts/print-screen -f -n -b &']]))
+hl.bind(mainAlt .. " + Print", hl.dsp.exec_cmd([[bash -c '~/.shell_utils/scripts/print-screen -w -n -b &']]))
+hl.bind(mainSft .. " + Print", hl.dsp.exec_cmd([[bash -c '~/.shell_utils/scripts/print-screen -a -n &']]))
 
 -- LGTV Control
 -- hl.bind(mainMod .. " + " .. mainSft .. " + P", hl.dsp.exec_cmd([[bash -c 'stat=/tmp/lgtv_play.st; if [ ! -f "${stat}" ]; then ~/.local/bin/lgtv media.controls pause > /dev/null; touch "${stat}"; elif [ -f "${stat}" ]; then ~/.local/bin/lgtv media.controls play > /dev/null; rm -f "${stat}"; fi']]))
