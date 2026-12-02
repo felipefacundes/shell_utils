@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# License: GPLv3
+# Credits: Felipe Facundes
+
+# android-vector2svg - Convert Android Vector Drawable XML to SVG
+# Usage: android-vector2svg input.xml output.svg
+
+SCRIPT_NAME="${0##*/}"
+
+if [ "$#" -ne 2 ]; then
+    echo "Usage: $SCRIPT_NAME <input_file.xml> <output_file.svg>"
+    exit 1
+fi
+
+INPUT="$1"
+OUTPUT="$2"
+
+# Check if input file exists
+if [ ! -f "$INPUT" ]; then
+    echo "Error: File '$INPUT' not found."
+    exit 1
+fi
+
+# 1. Extract viewport dimensions from the Android vector XML
+# Falls back to 24x24 if not found
+WIDTH=$(grep -oP 'android:viewportWidth="\K[^"]+' "$INPUT" | head -1)
+HEIGHT=$(grep -oP 'android:viewportHeight="\K[^"]+' "$INPUT" | head -1)
+
+WIDTH=${WIDTH:-24}
+HEIGHT=${HEIGHT:-24}
+
+# 2. Write SVG header
+{
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $WIDTH $HEIGHT\" width=\"$WIDTH\" height=\"$HEIGHT\">"
+} > "$OUTPUT"
+
+# 3. Process each relevant line from the Android XML
+# Maps Android attributes to their SVG equivalents, strips unsupported attributes,
+# and handles 8-digit hex colors (#AARRGGBB -> #RRGGBB with opacity attributes)
+grep -E '<(path|group|clip-path)' "$INPUT" | while IFS= read -r line; do
+
+    # --- Attribute name mapping: Android -> SVG ---
+    line=$(echo "$line" | sed \
+        -e 's/android:pathData=/d=/g' \
+        -e 's/android:fillColor=/fill=/g' \
+        -e 's/android:strokeColor=/stroke=/g' \
+        -e 's/android:strokeWidth=/stroke-width=/g' \
+        -e 's/android:fillType=/fill-rule=/g' \
+        -e 's/android:strokeLineCap=/stroke-linecap=/g' \
+        -e 's/android:strokeLineJoin=/stroke-linejoin=/g' \
+        -e 's/android:strokeAlpha=/stroke-opacity=/g' \
+        -e 's/android:fillAlpha=/fill-opacity=/g' \
+    )
+
+    # --- Handle 8-digit hex colors (#AARRGGBB) ---
+    # Extract alpha channel and convert to fill-opacity / stroke-opacity
+    if echo "$line" | grep -qE '(fill|stroke)="#[0-9A-Fa-f]{8}"'; then
+        for attr in fill stroke; do
+            color=$(echo "$line" | grep -oP "${attr}=\"#\K[0-9A-Fa-f]{8}" | head -1)
+            if [ -n "$color" ]; then
+                alpha=${color:0:2}
+                rgb=${color:2:6}
+                # Convert hex alpha to decimal opacity (0.00 - 1.00)
+                alpha_dec=$(printf "%.2f" "$(echo "scale=4; $((16#${alpha})) / 255" | bc)")
+                line=$(echo "$line" | sed "s/${attr}=\"#${color}\"/${attr}=\"#${rgb}\" ${attr}-opacity=\"${alpha_dec}\"/g")
+            fi
+        done
+    fi
+
+    # --- Remove unsupported Android-specific attributes ---
+    line=$(echo "$line" | sed -E 's/ android:(name|alpha|strokeMiterLimit|trimPathStart|trimPathEnd|trimPathOffset|autoMirrored|tint|tintMode)="[^"]*"//g')
+
+    # --- Strip any remaining "android:" prefixes ---
+    line=$(echo "$line" | sed 's/android://g')
+
+    # --- Remove empty attribute artifacts (double spaces) ---
+    line=$(echo "$line" | sed -E 's/  +/ /g')
+
+    echo "$line" >> "$OUTPUT"
+done
+
+# 4. Close SVG tag
+echo "</svg>" >> "$OUTPUT"
+
+echo "Conversion complete: $OUTPUT"
