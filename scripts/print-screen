@@ -3,15 +3,29 @@
 # Credits: Felipe Facundes
 
 : <<'DOCUMENTATION'
-This script is used to print the screen using scrot, 
-play an alert sound and use the various available scrot modes, 
-good for WM users
+Screenshot toolkit for tiling WM users (Wayland + X11).
+
+Backends (auto-detected, override with --backend):
+    Wayland : grim + slurp (wlroots: Sway, Hyprland, river, niri, labwc...)
+              gnome-screenshot (GNOME), spectacle (KDE Plasma)
+    X11     : scrot, maim, import (ImageMagick)
 
 Awesome WM:
     -- Print Screen
     awful.key({ }, "Print", function()
-        awful.spawn("bash -c '~/.shell_utils/scripts/print_with_scrot.sh -p -beep'")
+        awful.spawn("bash -c '~/.shell_utils/scripts/print-screen --full --beep'")
     end, {description = "Print Screen", group = "client"}),
+
+Hyprland (hyprland.conf):
+    bind = , Print, exec, ~/.shell_utils/scripts/print-screen -f -b -n
+    bind = SHIFT, Print, exec, ~/.shell_utils/scripts/print-screen -a -b -n
+    bind = CTRL, Print, exec, ~/.shell_utils/scripts/print-screen -w -b -n
+    bind = ALT, Print, exec, ~/.shell_utils/scripts/print-screen -a -e
+
+Sway (config):
+    bindsym Print       exec ~/.shell_utils/scripts/print-screen -f -b -n
+    bindsym Shift+Print exec ~/.shell_utils/scripts/print-screen -a -b -n
+    bindsym Ctrl+Print  exec ~/.shell_utils/scripts/print-screen -a -t -n
 DOCUMENTATION
 
 doc() {
@@ -29,150 +43,760 @@ doc() {
     ' "$0"
 }
 
-date=$(date +"%Y-%m-%d %H:%M:%S")
-default_dir="${default_dir:-$HOME/Pictures/Capture}"
-beep="${HOME}/.shell_utils/sounds/camera_shutter.ogg"
-icon="${HOME}/.shell_utils/icons/dslr-camera.png"
-#icon="/usr/share/icons/HighContrast/48x48/devices/camera-photo.png"
-#icon="/usr/share/icons/breeze/devices/64/camera-photo.svg"
-file="${default_dir}/${date} - Capture.png"
+readonly SCRIPT_NAME="${0##*/}"
+readonly VERSION="2.0.0"
+
+# ----------------------------------------------------------------------------
+# Configuration (every value can be overridden through the environment)
+# ----------------------------------------------------------------------------
+default_dir="${default_dir:-${XDG_PICTURES_DIR:-$HOME/Pictures}/Capture}"
 delay="${delay:-4}"
+beep="${beep:-$HOME/.shell_utils/sounds/camera_shutter.ogg}"
+icon="${icon:-$HOME/.shell_utils/icons/dslr-camera.png}"
+format="${format:-png}"          # png | jpg
+ocr_lang="${ocr_lang:-eng}"      # tesseract language(s), e.g. "eng+por"
+editor="${editor:-}"             # force an annotation tool (satty, swappy...)
 
-[[ ! -d "$default_dir" ]] && mkdir -p "$default_dir"
+[[ -r $icon ]] || icon="camera-photo"
 
-if [[ $XDG_SESSION_TYPE = wayland ]]; then
-    m1='grim "$file"'
-    m2='sleep "$delay" && grim "$file"'
-    m3='grim -g "$(slurp)" "$file"'
-    m4='grim "$file"'
-    clip='wl-copy'
-    clipv='wl-paste'
-else
-    m1='scrot "$file"'
-    m2='scrot -d "$delay" "$file"'
-    m3='scrot -f -s "$file"'
-    m4='scrot -u "$file"'
-    clip='xclip -selection clipboard -target image/png -i'
-    clipv='xclip -selection clipboard -o -t image/png'
-fi
+# ----------------------------------------------------------------------------
+# Runtime state
+# ----------------------------------------------------------------------------
+MODE=""
+USE_DELAY=0
+DO_BEEP="${BEEP:-0}"
+DO_NOTIFY="${NOTIFY:-0}"
+DO_CLIP=1
+DO_EDIT=0
+DO_OCR=0
+DO_VIEW=0
+DO_CHECK=0
+CURSOR=0
+FREEZE=0
+BACKEND=""
+OUTFILE=""
+SESSION=""
+COMPOSITOR=""
+FREEZE_PID=""
+TMP_FILE=""
+file=""
 
-help() {
+# ----------------------------------------------------------------------------
+# Helpers: dependency checks, alerts (printf + notify-send)
+# ----------------------------------------------------------------------------
+have() { command -v -- "$1" >/dev/null 2>&1; }
+
+pkg_hint() {
+    case $1 in
+        wl-copy|wl-paste) printf 'wl-clipboard' ;;
+        notify-send)      printf 'libnotify (libnotify-bin on Debian/Ubuntu)' ;;
+        import)           printf 'imagemagick' ;;
+        paplay)           printf 'pulseaudio-utils / libpulse' ;;
+        pw-play)          printf 'pipewire' ;;
+        hyprctl)          printf 'hyprland' ;;
+        swaymsg)          printf 'sway' ;;
+        canberra-gtk-play) printf 'libcanberra' ;;
+        *)                printf '%s' "$1" ;;
+    esac
+}
+
+# alert LEVEL TITLE MESSAGE  (level: info | warn | error)
+# Always prints to stderr with printf; also pops a desktop notification
+# when notify-send is available.
+alert() {
+    local level=$1 title=$2 message=$3 urgency=normal
+    case $level in
+        error) urgency=critical ;;
+        info)  urgency=low ;;
+    esac
+    printf '%s: [%s] %s\n' "$SCRIPT_NAME" "$level" "$message" >&2
+    if have notify-send; then
+        notify-send -a "$SCRIPT_NAME" -u "$urgency" -i "$icon" "$title" "$message" >/dev/null 2>&1
+    fi
+    return 0
+}
+
+die() {
+    alert error "Screenshot error" "$*"
+    exit 1
+}
+
+# warn_missing CMD FEATURE -> optional dependency absent, feature disabled
+warn_missing() {
+    alert warn "Missing optional dependency" "$2 disabled: install '$(pkg_hint "$1")' (command: $1)"
+    return 1
+}
+
+# require CMD...  -> hard dependencies; notify and exit if anything is absent
+require() {
+    local cmd list=() joined
+    for cmd in "$@"; do
+        have "$cmd" || list+=("$cmd (pkg: $(pkg_hint "$cmd"))")
+    done
+    ((${#list[@]} == 0)) && return 0
+
+    printf -v joined '%s, ' "${list[@]}"
+    joined=${joined%, }
+
+    printf '%s: missing dependency: %s\n' "$SCRIPT_NAME" "$joined" >&2
+    if have notify-send; then
+        notify-send -a "$SCRIPT_NAME" -u critical -i dialog-error \
+            "Missing dependency" "$joined" >/dev/null 2>&1
+    else
+        printf '%s: tip: install %s to get desktop alerts like this one.\n' \
+            "$SCRIPT_NAME" "$(pkg_hint notify-send)" >&2
+    fi
+    exit 127
+}
+
+cleanup() {
+    freeze_stop
+    [[ -n $TMP_FILE ]] && rm -f -- "$TMP_FILE"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# ----------------------------------------------------------------------------
+# Environment detection
+# ----------------------------------------------------------------------------
+detect_session() {
+    if [[ ${XDG_SESSION_TYPE:-} == wayland || -n ${WAYLAND_DISPLAY:-} ]]; then
+        SESSION=wayland
+    else
+        SESSION=x11
+    fi
+}
+
+detect_compositor() {
+    local d="${XDG_CURRENT_DESKTOP:-}:${DESKTOP_SESSION:-}"
+    d=${d,,}
+    if   [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then COMPOSITOR=hyprland
+    elif [[ -n ${SWAYSOCK:-} ]];                    then COMPOSITOR=sway
+    elif [[ -n ${NIRI_SOCKET:-} ]];                 then COMPOSITOR=niri
+    elif [[ $d == *gnome* ]];                       then COMPOSITOR=gnome
+    elif [[ $d == *kde* || $d == *plasma* ]];       then COMPOSITOR=kde
+    else COMPOSITOR=other
+    fi
+}
+
+choose_backend() {
+    [[ -n $BACKEND ]] && return 0
+    local b
+    if [[ $SESSION == wayland ]]; then
+        case $COMPOSITOR in
+            gnome) have gnome-screenshot && BACKEND=gnome-screenshot ;;
+            kde)   have spectacle        && BACKEND=spectacle ;;
+        esac
+        BACKEND=${BACKEND:-grim}
+    else
+        for b in scrot maim import; do
+            if have "$b"; then BACKEND=$b; break; fi
+        done
+        BACKEND=${BACKEND:-scrot}
+    fi
+}
+
+# ----------------------------------------------------------------------------
+# Wayland geometry helpers (Hyprland / Sway)
+# ----------------------------------------------------------------------------
+wl_window_tools() {
+    case $COMPOSITOR in
+        hyprland) require hyprctl jq ;;
+        sway)     require swaymsg jq ;;
+    esac
+}
+
+# wl_window_rects focused|visible  -> prints "X,Y WxH" lines (slurp format)
+wl_window_rects() {
+    local scope=$1
+    case $COMPOSITOR in
+        hyprland)
+            if [[ $scope == focused ]]; then
+                hyprctl activewindow -j 2>/dev/null |
+                    jq -r 'select(.address != null) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"'
+            else
+                hyprctl clients -j 2>/dev/null |
+                    jq -r --argjson ws "$(hyprctl monitors -j | jq -c '[.[].activeWorkspace.id]')" '
+                        .[] | select(.mapped and (.hidden | not)
+                                     and (.workspace.id as $w | ($ws | index($w)) != null))
+                        | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"'
+            fi
+            ;;
+        sway)
+            if [[ $scope == focused ]]; then
+                swaymsg -t get_tree 2>/dev/null |
+                    jq -r '.. | select(.pid? and .focused?) | .rect | "\(.x),\(.y) \(.width)x\(.height)"'
+            else
+                swaymsg -t get_tree 2>/dev/null |
+                    jq -r '.. | select(.pid? and .visible?) | .rect | "\(.x),\(.y) \(.width)x\(.height)"'
+            fi
+            ;;
+    esac
+}
+
+# Some environments export a malformed XCURSOR_SIZE (empty, "24px", trailing
+# space...). slurp aborts with "invalid XCURSOR_SIZE value" in that case.
+sanitize_env() {
+    [[ -n ${XCURSOR_SIZE+x} ]] || return 0
+    local v=${XCURSOR_SIZE//[[:space:]]/}
+    if [[ $v =~ ^[1-9][0-9]*$ ]]; then
+        export XCURSOR_SIZE=$v
+    else
+        printf '%s: ignoring invalid XCURSOR_SIZE=%q (using the default cursor size)\n' \
+            "$SCRIPT_NAME" "$XCURSOR_SIZE" >&2
+        unset XCURSOR_SIZE
+    fi
+}
+
+# wl_slurp [slurp args...]   (stdin is passed through, needed by -r)
+# Result in SLURP_OUT. Returns 0 = selected, 2 = cancelled, 1 = real error.
+SLURP_OUT=""
+wl_slurp() {
+    local errf err rc
+    errf=$(mktemp) || die "Could not create a temporary file."
+    SLURP_OUT=$(slurp "$@" 2>"$errf"); rc=$?
+    err=$(<"$errf"); rm -f -- "$errf"
+    if ((rc == 0)) && [[ -n $SLURP_OUT ]]; then
+        return 0
+    fi
+    if [[ -z $err || ${err,,} == *cancel* ]]; then
+        return 2
+    fi
+    alert error "slurp failed" "$err"
+    return 1
+}
+
+freeze_start() {
+    ((FREEZE)) || return 0
+    have wayfreeze || { warn_missing wayfreeze "Screen freeze"; return 0; }
+    wayfreeze >/dev/null 2>&1 &
+    FREEZE_PID=$!
+    sleep 0.25
+}
+
+freeze_stop() {
+    if [[ -n $FREEZE_PID ]]; then
+        kill "$FREEZE_PID" 2>/dev/null
+        FREEZE_PID=""
+    fi
+}
+
+# ----------------------------------------------------------------------------
+# Capture backends. Each takes a MODE and writes to $file.
+# MODE: full | area | window | pick-window | monitor
+# Return 2 when the user cancelled an interactive selection.
+# ----------------------------------------------------------------------------
+capture_grim() {
+    local mode=$1 geom rects rc
+    local -a args=()
+
+    case $format in
+        png) args+=(-t png) ;;
+        jpg) args+=(-t jpeg -q 92) ;;
+    esac
+    ((CURSOR)) && args+=(-c)
+
+    require grim
+
+    case $mode in
+        full)
+            grim "${args[@]}" "$file"
+            ;;
+        monitor)
+            require slurp
+            wl_slurp -o -f '%o'; rc=$?
+            ((rc == 0)) || return "$rc"
+            grim "${args[@]}" -o "$SLURP_OUT" "$file"
+            ;;
+        area)
+            require slurp
+            freeze_start
+            wl_slurp -d -b '#00000066' -c '#ffffffff' -w 2; rc=$?
+            freeze_stop
+            ((rc == 0)) || return "$rc"
+            grim "${args[@]}" -g "$SLURP_OUT" "$file"
+            ;;
+        window)
+            wl_window_tools
+            geom=$(wl_window_rects focused | head -n1)
+            if [[ -z $geom ]]; then
+                alert warn "Screenshot" "Focused-window lookup is unsupported on '$COMPOSITOR'; falling back to area selection."
+                capture_grim area
+                return $?
+            fi
+            grim "${args[@]}" -g "$geom" "$file"
+            ;;
+        pick-window)
+            require slurp
+            wl_window_tools
+            rects=$(wl_window_rects visible)
+            if [[ -z $rects ]]; then
+                alert warn "Screenshot" "Window picking is unsupported on '$COMPOSITOR'; falling back to area selection."
+                capture_grim area
+                return $?
+            fi
+            freeze_start
+            wl_slurp -r -d -b '#00000066' -c '#ffffffff' -w 2 <<<"$rects"; rc=$?
+            freeze_stop
+            ((rc == 0)) || return "$rc"
+            grim "${args[@]}" -g "$SLURP_OUT" "$file"
+            ;;
+    esac
+}
+
+capture_gnome() {
+    local mode=$1
+    local -a args=()
+    require gnome-screenshot
+    ((CURSOR)) && args+=(-p)
+    case $mode in
+        area)                args+=(-a) ;;
+        window|pick-window)  args+=(-w) ;;
+    esac
+    gnome-screenshot "${args[@]}" -f "$file"
+}
+
+capture_spectacle() {
+    local mode=$1
+    local -a args=(-b -n -o "$file")
+    require spectacle
+    ((CURSOR)) && args+=(-p)
+    case $mode in
+        full)         args+=(-f) ;;
+        monitor)      args+=(-m) ;;
+        area)         args+=(-r) ;;
+        window)       args+=(-a) ;;
+        pick-window)  args+=(-u) ;;
+    esac
+    spectacle "${args[@]}"
+}
+
+capture_scrot() {
+    local mode=$1
+    local -a args=()
+    require scrot
+    ((CURSOR)) && args+=(-p)
+    case $mode in
+        full)         scrot "${args[@]}" "$file" ;;
+        area)         scrot -f -s "${args[@]}" "$file" ;;
+        window)       scrot -u "${args[@]}" "$file" ;;
+        pick-window)  scrot -f -s -b "${args[@]}" "$file" ;;
+        monitor)
+            alert warn "Screenshot" "Monitor mode is Wayland-only; using area selection."
+            scrot -f -s "${args[@]}" "$file"
+            ;;
+    esac
+}
+
+capture_maim() {
+    local mode=$1 wid
+    local -a args=(-f "$format")
+    require maim
+    case $mode in
+        full)         maim "${args[@]}" "$file" ;;
+        area|monitor) maim -s "${args[@]}" "$file" ;;
+        pick-window)  maim -s "${args[@]}" "$file" ;;
+        window)
+            require xdotool
+            wid=$(xdotool getactivewindow) || return 1
+            maim -i "$wid" "${args[@]}" "$file"
+            ;;
+    esac
+}
+
+capture_import() {
+    local mode=$1 wid
+    require import
+    case $mode in
+        full)                       import -window root "$file" ;;
+        area|monitor|pick-window)   import "$file" ;;
+        window)
+            require xdotool
+            wid=$(xdotool getactivewindow) || return 1
+            import -window "$wid" "$file"
+            ;;
+    esac
+}
+
+run_capture() {
+    local mode=$1
+    case $BACKEND in
+        grim)             capture_grim "$mode" ;;
+        gnome-screenshot) capture_gnome "$mode" ;;
+        spectacle)        capture_spectacle "$mode" ;;
+        scrot)            capture_scrot "$mode" ;;
+        maim)             capture_maim "$mode" ;;
+        import)           capture_import "$mode" ;;
+        *)                die "Unsupported backend: $BACKEND" ;;
+    esac
+}
+
+# ----------------------------------------------------------------------------
+# Post-processing: sound, clipboard, OCR, editor, notification, viewer
+# ----------------------------------------------------------------------------
+play_sound() {
+    local snd=$beep
+    [[ -r $snd ]] || snd=/usr/share/sounds/freedesktop/stereo/camera-shutter.oga
+    {
+        if   have paplay && [[ -r $snd ]];  then paplay "$snd"
+        elif have pw-play && [[ -r $snd ]]; then pw-play "$snd"
+        elif have canberra-gtk-play;        then canberra-gtk-play -i camera-shutter
+        elif have ffplay && [[ -r $snd ]];  then ffplay -nodisp -autoexit -loglevel quiet "$snd"
+        else warn_missing paplay "Shutter sound"
+        fi
+    } >/dev/null 2>&1 &
+    disown 2>/dev/null
+    return 0
+}
+
+mime_type() {
+    case $format in
+        jpg) printf 'image/jpeg' ;;
+        *)   printf 'image/png' ;;
+    esac
+}
+
+copy_image() {
+    local mime; mime=$(mime_type)
+    if [[ $SESSION == wayland ]]; then
+        have wl-copy || { warn_missing wl-copy "Clipboard"; return 1; }
+        wl-copy --type "$mime" <"$1"
+    else
+        have xclip || { warn_missing xclip "Clipboard"; return 1; }
+        xclip -selection clipboard -t "$mime" -i "$1"
+    fi
+}
+
+copy_text() {
+    if [[ $SESSION == wayland ]]; then
+        have wl-copy || { warn_missing wl-copy "Clipboard"; return 1; }
+        wl-copy
+    else
+        have xclip || { warn_missing xclip "Clipboard"; return 1; }
+        xclip -selection clipboard
+    fi
+}
+
+run_ocr() {
+    local text
+    have tesseract || { warn_missing tesseract "OCR"; return 1; }
+    text=$(tesseract "$file" stdout -l "$ocr_lang" 2>/dev/null)
+    if [[ -z ${text//[[:space:]]/} ]]; then
+        alert warn "OCR" "No text detected in the selection."
+        return 1
+    fi
+    printf '%s' "$text" | copy_text
+    alert info "OCR" "${#text} characters copied to the clipboard."
+}
+
+edit_image() {
+    local ed
+    if [[ -n $editor ]] && have "${editor%% *}"; then
+        # shellcheck disable=SC2086
+        $editor "$file"
+        return
+    fi
+    for ed in satty swappy gimp pinta kolourpaint; do
+        have "$ed" || continue
+        case $ed in
+            satty)  satty --filename "$file" --output-filename "$file" ;;
+            swappy) swappy -f "$file" -o "$file" ;;
+            *)      "$ed" "$file" ;;
+        esac
+        return
+    done
+    warn_missing satty "Annotation editor (satty / swappy / gimp)"
+}
+
+notify_done() {
+    local tilde='~' short=${file/#"$HOME"/$tilde} action
+    if ! have notify-send; then
+        warn_missing notify-send "Desktop notifications"
+        return 1
+    fi
+    if notify-send --help 2>&1 | grep -q -- '--action'; then
+        # libnotify >= 0.8: clickable actions, handled in the background
+        (
+            action=$(notify-send -a "$SCRIPT_NAME" -u normal -i "$file" -t 8000 -w \
+                -A open=Open -A folder="Show folder" \
+                "Screenshot saved" "$short")
+            case $action in
+                open)   have xdg-open && xdg-open "$file" ;;
+                folder) have xdg-open && xdg-open "${file%/*}" ;;
+            esac
+        ) >/dev/null 2>&1 &
+        disown 2>/dev/null
+    else
+        notify-send -a "$SCRIPT_NAME" -u normal -i "$file" \
+            "Screenshot saved" "$short" >/dev/null 2>&1 &
+    fi
+}
+
+view_image() {
+    local v
+    for v in imv swayimg nsxiv sxiv feh; do
+        if have "$v"; then
+            case $v in
+                feh) feh -- "$1" ;;
+                *)   "$v" "$1" ;;
+            esac
+            return
+        fi
+    done
+    if have xdg-open; then xdg-open "$1"; else warn_missing imv "Image viewer"; fi
+}
+
+view_clipboard() {
+    local mime; mime=$(mime_type)
+    TMP_FILE=$(mktemp --suffix=".${format}") || die "Could not create a temporary file."
+    if [[ $SESSION == wayland ]]; then
+        have wl-paste || require wl-paste
+        wl-paste --type "$mime" >"$TMP_FILE" 2>/dev/null
+    else
+        have xclip || require xclip
+        xclip -selection clipboard -o -t "$mime" >"$TMP_FILE" 2>/dev/null
+    fi
+    [[ -s $TMP_FILE ]] || die "The clipboard does not contain an image."
+    view_image "$TMP_FILE"
+}
+
+# ----------------------------------------------------------------------------
+# Doctor: report which tools are installed for the detected environment
+# ----------------------------------------------------------------------------
+run_check() {
+    local cmd missing=0
+    local -a required=() optional=(notify-send paplay tesseract satty swappy imv jq)
+
+    case $BACKEND in
+        grim)
+            required=(grim slurp wl-copy)
+            case $COMPOSITOR in
+                hyprland) required+=(hyprctl jq) ;;
+                sway)     required+=(swaymsg jq) ;;
+            esac
+            optional+=(wayfreeze)
+            ;;
+        gnome-screenshot) required=(gnome-screenshot wl-copy) ;;
+        spectacle)        required=(spectacle wl-copy) ;;
+        scrot)            required=(scrot xclip) ;;
+        maim)             required=(maim xclip xdotool) ;;
+        import)           required=(import xclip xdotool) ;;
+    esac
+
+    printf '%s v%s\n\n' "$SCRIPT_NAME" "$VERSION"
+    printf '  Session    : %s\n  Compositor : %s\n  Backend    : %s\n\n' \
+        "$SESSION" "$COMPOSITOR" "$BACKEND"
+
+    printf 'Required:\n'
+    for cmd in "${required[@]}"; do
+        if have "$cmd"; then
+            printf '  [ OK ] %s\n' "$cmd"
+        else
+            printf '  [MISS] %-14s -> install: %s\n' "$cmd" "$(pkg_hint "$cmd")"
+            missing=1
+        fi
+    done
+
+    printf '\nOptional:\n'
+    for cmd in "${optional[@]}"; do
+        if have "$cmd"; then
+            printf '  [ OK ] %s\n' "$cmd"
+        else
+            printf '  [ -- ] %-14s -> install: %s\n' "$cmd" "$(pkg_hint "$cmd")"
+        fi
+    done
+
+    if ((missing)); then
+        alert error "Screenshot doctor" "Some required dependencies are missing. Run '$SCRIPT_NAME --check' in a terminal for details."
+        return 1
+    fi
+    printf '\nAll required dependencies are installed.\n'
+}
+
+# ----------------------------------------------------------------------------
+# CLI
+# ----------------------------------------------------------------------------
+usage() {
     doc
-    echo "
-Usage: ${0##*/} [args]
-Example: ${0##*/} -p -beep
+    printf '%s\n' "
+Usage: ${SCRIPT_NAME} [options]
+Example: ${SCRIPT_NAME} -f -b          (full screen + shutter sound)
+         ${SCRIPT_NAME} -a -e          (select an area, then annotate)
+         ${SCRIPT_NAME} -a -d 3 -n     (area, 3s delay, notification)
 
-    -p,
-          Print Screen.
-    -sp,
-          Print Screen: Interactively select a window or rectangle with the mouse.
-    -cp,
-          Print Screen of currently focused window.
-    -ap,
-          Print Screen with delay in seconds (default is 4).
+Capture modes:
+    -f,  --full           Entire screen (all outputs).
+    -a,  --area           Interactively select a rectangle with the mouse.
+    -w,  --window         Currently focused window.
+    -pw, --pick-window    Click a window to capture it (Hyprland / Sway / X11).
+    -m,  --monitor        Pick a single monitor (Wayland).
 
-          Example: delay=10 ${0##*/} -ap
-    -beep,
-          Play a sound.
-    -msg,
-          Show message.
-    -d,
-          Display ScreeShot.
+Options:
+    -d,  --delay [N]      Wait N seconds first (default: ${delay}).
+    -b,  --beep           Play a shutter sound.
+    -n,  --notify         Show a notification when finished.
+    -v,  --view           Open the screenshot in an image viewer. Without a
+                          capture mode, shows the image in the clipboard.
+    -e,  --edit           Annotate with satty / swappy / gimp.
+    -t,  --ocr            Extract text (tesseract) and copy the TEXT.
+    -c,  --cursor         Include the mouse cursor.
+    -F,  --freeze         Freeze the screen while selecting (needs wayfreeze).
+    -o,  --output FILE    Exact output file (extension picks png/jpg).
+         --dir DIR        Output directory (default: ${default_dir/#$HOME/\~}).
+         --format FMT     png (default) or jpg.
+         --backend NAME   grim | gnome-screenshot | spectacle | scrot | maim | import
+         --no-clip        Do not copy the image to the clipboard.
+         --check          Diagnose the environment and missing dependencies.
+    -h,  --help           Show this help.
+    -V,  --version        Show the version.
 
-Default: In all of the options above, when generating the Print Screen, the image is also copied to the clipboard.
+Legacy aliases (still accepted): -p -sp -cp -ap -beep -msg
+
+Environment: default_dir, delay, beep, icon, format, ocr_lang, editor,
+             BEEP=1 and NOTIFY=1 (enable sound/notification by default).
+
+By default the image is also copied to the clipboard.
+The final file path is printed to stdout, so it can be used in pipelines.
 "
 }
 
-capture_sound() {
-    pactl upload-sample "$beep"
-    paplay "$beep" --volume=76767
+set_mode() { MODE=$1; }
+
+is_number() { [[ ${1:-} =~ ^[0-9]+([.][0-9]+)?$ ]]; }
+
+parse_args() {
+    while (($#)); do
+        case $1 in
+            # Capture modes
+            -f|--full|-p)               set_mode full ;;
+            -a|--area|-sp)              set_mode area ;;
+            -w|--window|-cp)            set_mode window ;;
+            -pw|--pick-window)          set_mode pick-window ;;
+            -m|--monitor)               set_mode monitor ;;
+            # Delay: optional seconds (defaults to $delay)
+            -d|--delay)                 USE_DELAY=1
+                                        if is_number "${2:-}"; then delay=$2; shift; fi
+                                        [[ -z $MODE ]] && set_mode full ;;
+            -ap)                        USE_DELAY=1; [[ -z $MODE ]] && set_mode full ;;
+            # Actions
+            -b|--beep|-beep)            DO_BEEP=1 ;;
+            -n|--notify|-msg)           DO_NOTIFY=1 ;;
+            -v|--view)                  DO_VIEW=1 ;;
+            -e|--edit)                  DO_EDIT=1 ;;
+            -t|--ocr)                   DO_OCR=1 ;;
+            -c|--cursor)                CURSOR=1 ;;
+            -F|--freeze)                FREEZE=1 ;;
+            --no-clip)                  DO_CLIP=0 ;;
+            # Output
+            -o|--output)                [[ -n ${2:-} ]] || die "$1 needs a value"
+                                        OUTFILE=$2; shift ;;
+            --dir)                      [[ -n ${2:-} ]] || die "--dir needs a value"
+                                        default_dir=$2; shift ;;
+            --format)                   [[ -n ${2:-} ]] || die "--format needs a value"
+                                        format=${2,,}; shift ;;
+            --backend)                  [[ -n ${2:-} ]] || die "--backend needs a value"
+                                        BACKEND=$2; shift ;;
+            # Info
+            --check)                    DO_CHECK=1 ;;
+            -h|--help)                  usage; exit 0 ;;
+            -V|--version)               printf '%s v%s\n' "$SCRIPT_NAME" "$VERSION"; exit 0 ;;
+            *)                          printf '%s: unknown option: %s\n\n' "$SCRIPT_NAME" "$1" >&2
+                                        usage >&2; exit 2 ;;
+        esac
+        shift
+    done
 }
 
-completed_message() {
-    #notify-send -i "$icon" -u critical "ScreenShot" "Completed"
-    notify-send -i "$icon" -u critical "Screen Shot" "Completed successfully" &
+finalize_options() {
+    [[ $delay =~ ^[0-9]+([.][0-9]+)?$ ]] || die "Invalid delay: '$delay' (use seconds, e.g. 3 or 2.5)"
+
+    if [[ -n $OUTFILE ]]; then
+        case ${OUTFILE##*.} in
+            png)      format=png ;;
+            jpg|jpeg) format=jpg ;;
+        esac
+    fi
+    [[ $format == jpeg ]] && format=jpg
+    [[ $format == png || $format == jpg ]] || die "Unsupported format: '$format' (use png or jpg)"
+
+    if [[ -n $OUTFILE ]]; then
+        file=$OUTFILE
+        [[ ${file##*/} == *.* ]] || file+=".$format"
+    else
+        file="${default_dir}/$(date +'%Y-%m-%d_%H-%M-%S')_Capture.${format}"
+    fi
+    mkdir -p -- "${file%/*}" 2>/dev/null || die "Cannot create directory: ${file%/*}"
 }
 
-func_clipboard() {
-    IFS= eval "cat \"$file\" | $clip"
-}
+main() {
+    (($#)) || { usage; exit 0; }
+    parse_args "$@"
 
-display_screenShot() {
-    IFS= eval "$clipv" | feh -
-}
+    detect_session
+    detect_compositor
+    choose_backend
+    [[ $SESSION == wayland ]] && sanitize_env
 
-# Print Screen
-capture_screen_m1() {
-    IFS= eval "$m1"
-    func_clipboard
-}
+    if ((DO_CHECK)); then
+        run_check
+        exit $?
+    fi
 
-# Print Screen with delay
-# In Openbox or labwm: <keybind key="A-S-Print">
-capture_screen_m2() {
-    IFS= eval "$m2"
-    func_clipboard
-}
-    
-# Print Screen: Interactively select a window or rectangle with the mouse.
-# In Openbox or labwm: <keybind key="S-Print">
-capture_screen_m3() {
-    IFS= eval "$m3"
-    func_clipboard
-}
+    # No capture mode: legacy standalone actions (-beep, -msg, -d)
+    if [[ -z $MODE ]]; then
+        ((DO_BEEP)) && play_sound
+        if ((DO_NOTIFY)); then
+            have notify-send || require notify-send
+            notify-send -a "$SCRIPT_NAME" -u normal -i "$icon" "Screen Shot" "Completed successfully" >/dev/null 2>&1 &
+        fi
+        ((DO_VIEW)) && view_clipboard
+        wait
+        exit 0
+    fi
 
-# Print Screen of currently focused window.
-# In Openbox or labwm: <keybind key="C-Print">
-capture_screen_m4() {
-    IFS= eval "$m4"
-    func_clipboard
-}
-    
-if [[ -z $1 ]]; then
-    help
+    finalize_options
+
+    if ((USE_DELAY)); then
+        ((DO_NOTIFY)) && alert info "Screenshot" "Capturing in ${delay}s..."
+        sleep "$delay"
+    fi
+
+    local rc
+    run_capture "$MODE"; rc=$?
+
+    if [[ ! -s $file ]]; then
+        rm -f -- "$file"
+        if ((rc == 2)); then
+            printf '%s: capture cancelled.\n' "$SCRIPT_NAME" >&2
+            exit 0
+        fi
+        # Non-grim backends signal a cancelled selection with a generic failure
+        if [[ $BACKEND != grim ]]; then
+            case $MODE in
+                area|pick-window|monitor)
+                    printf '%s: capture cancelled.\n' "$SCRIPT_NAME" >&2
+                    exit 0 ;;
+            esac
+        fi
+        die "Capture failed (backend '$BACKEND' exited with code $rc)."
+    fi
+
+    ((DO_BEEP)) && play_sound
+    ((DO_EDIT)) && edit_image
+
+    if ((DO_OCR)); then
+        run_ocr
+    elif ((DO_CLIP)); then
+        copy_image "$file"
+    fi
+
+    ((DO_NOTIFY)) && notify_done
+
+    printf '%s\n' "$file"
+
+    ((DO_VIEW)) && view_image "$file"
+    wait 2>/dev/null
     exit 0
-fi
+}
 
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        -p)
-            capture_screen_m1
-            shift
-            continue
-            ;;
-        -ap)
-            capture_screen_m2
-            shift
-            continue
-            ;;
-        -sp)
-            capture_screen_m3
-            shift
-            continue
-            ;;
-        -cp)
-            capture_screen_m4
-            shift
-            continue
-            ;;
-        -beep)
-            capture_sound
-            shift
-            continue
-            ;;
-        -msg)
-            completed_message
-            shift
-            continue
-            ;;
-        -d)
-            display_screenShot
-            shift
-            continue
-            ;;
-        *)
-            help
-            break
-            ;;
-    esac
-done
+main "$@"
