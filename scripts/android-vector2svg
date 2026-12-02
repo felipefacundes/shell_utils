@@ -1,86 +1,488 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
+#
+# android-vector2svg - Convert Android Vector Drawable (XML) to SVG
+#
+# Covers: <vector>, <group> (rotation/pivot/scale/translate, nested),
+# <path> (fill/stroke, alphas, fillType, linecap/linejoin/miterlimit, trimPath),
+# <clip-path> (correct scope over the following siblings), gradients
+# (linear/radial; sweep becomes a solid color), colors #RGB/#ARGB/#RRGGBB/#AARRGGBB,
+# @color/xxx (resolved via colors.xml), @android:color/xxx, tint, alpha,
+# batch of files/directories, stdin/stdout.
 
-# android-vector2svg - Convert Android Vector Drawable XML to SVG
-# Usage: android-vector2svg input.xml output.svg
+import argparse
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import quoteattr
 
-SCRIPT_NAME="${0##*/}"
+__version__ = "2.0"
+SCRIPT = os.path.basename(sys.argv[0]) or "android-vector2svg"
 
-if [ "$#" -ne 2 ]; then
-    echo "Usage: $SCRIPT_NAME <input_file.xml> <output_file.svg>"
-    exit 1
-fi
+NS_DECL = {
+    "android": "http://schemas.android.com/apk/res/android",
+    "aapt": "http://schemas.android.com/aapt",
+    "tools": "http://schemas.android.com/tools",
+    "app": "http://schemas.android.com/apk/res-auto",
+}
 
-INPUT="$1"
-OUTPUT="$2"
+BUILTIN_COLORS = {
+    "white": ("#FFFFFF", 1.0),
+    "black": ("#000000", 1.0),
+    "transparent": ("#000000", 0.0),
+    "darker_gray": ("#AAAAAA", 1.0),
+    "background_dark": ("#000000", 1.0),
+    "background_light": ("#FFFFFF", 1.0),
+    "holo_blue_light": ("#33B5E5", 1.0),
+    "holo_blue_dark": ("#0099CC", 1.0),
+    "holo_red_light": ("#FF4444", 1.0),
+    "holo_red_dark": ("#CC0000", 1.0),
+    "holo_green_light": ("#99CC00", 1.0),
+    "holo_green_dark": ("#669900", 1.0),
+    "holo_orange_light": ("#FFBB33", 1.0),
+    "holo_orange_dark": ("#FF8800", 1.0),
+    "holo_purple": ("#AA66CC", 1.0),
+}
 
-# Check if input file exists
-if [ ! -f "$INPUT" ]; then
-    echo "Error: File '$INPUT' not found."
-    exit 1
-fi
+TILE = {"clamp": "pad", "repeat": "repeat", "mirror": "reflect"}
+_NUM = re.compile(r"^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)")
 
-# 1. Extract viewport dimensions from the Android vector XML
-# Falls back to 24x24 if not found
-WIDTH=$(grep -oP 'android:viewportWidth="\K[^"]+' "$INPUT" | head -1)
-HEIGHT=$(grep -oP 'android:viewportHeight="\K[^"]+' "$INPUT" | head -1)
 
-WIDTH=${WIDTH:-24}
-HEIGHT=${HEIGHT:-24}
+class NotAVector(Exception):
+    pass
 
-# 2. Write SVG header
-{
-    echo '<?xml version="1.0" encoding="UTF-8"?>'
-    echo "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $WIDTH $HEIGHT\" width=\"$WIDTH\" height=\"$HEIGHT\">"
-} > "$OUTPUT"
 
-# 3. Process each relevant line from the Android XML
-# Maps Android attributes to their SVG equivalents, strips unsupported attributes,
-# and handles 8-digit hex colors (#AARRGGBB -> #RRGGBB with opacity attributes)
-grep -E '<(path|group|clip-path)' "$INPUT" | while IFS= read -r line; do
+# ----------------------------------------------------------------- utilities
+def local(name):
+    return name.rsplit("}", 1)[-1] if isinstance(name, str) else name
 
-    # --- Attribute name mapping: Android -> SVG ---
-    line=$(echo "$line" | sed \
-        -e 's/android:pathData=/d=/g' \
-        -e 's/android:fillColor=/fill=/g' \
-        -e 's/android:strokeColor=/stroke=/g' \
-        -e 's/android:strokeWidth=/stroke-width=/g' \
-        -e 's/android:fillType=/fill-rule=/g' \
-        -e 's/android:strokeLineCap=/stroke-linecap=/g' \
-        -e 's/android:strokeLineJoin=/stroke-linejoin=/g' \
-        -e 's/android:strokeAlpha=/stroke-opacity=/g' \
-        -e 's/android:fillAlpha=/fill-opacity=/g' \
+
+def attrs(el):
+    return {local(k): v for k, v in el.attrib.items()}
+
+
+def num(v, default=None):
+    """Read a number, ignoring the unit (24dp, 12.5px, 0.5 ...)."""
+    if v is None:
+        return default
+    m = _NUM.match(v)
+    return float(m.group(1)) if m else default
+
+
+def fmt(n, prec=4):
+    s = f"{n:.{prec}f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
+
+
+def attr(name, value):
+    return f"{name}={quoteattr(value)}"
+
+
+def load_xml(text):
+    """Parse even when xmlns declarations are missing (pasted snippets)."""
+    text = text.lstrip("\ufeff")
+    m = re.search(r"<(?![?!/])[\w:.-]+", text)
+    if m:
+        extra = "".join(
+            f' xmlns:{p}="{u}"' for p, u in NS_DECL.items() if f"xmlns:{p}=" not in text
+        )
+        text = text[: m.end()] + extra + text[m.end():]
+    return ET.fromstring(text)
+
+
+def load_colors(path):
+    out = {}
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return out
+    for el in root.iter():
+        if local(el.tag) == "color" and el.get("name") and el.text:
+            out[el.get("name")] = el.text.strip()
+    return out
+
+
+# ----------------------------------------------------------------- converter
+class Converter:
+    def __init__(self, opts, colors, warn):
+        self.o = opts
+        self.colors = colors
+        self._warn = warn
+        self._seen = set()
+        self.defs = []
+        self.n = 0
+        self.indent = 0 if opts.minify else opts.indent
+        self.nl = "" if opts.minify else "\n"
+
+    def pad(self, d):
+        return " " * (self.indent * d)
+
+    def warn(self, msg):
+        if msg not in self._seen:
+            self._seen.add(msg)
+            self._warn(msg)
+
+    def new_id(self, prefix):
+        self.n += 1
+        return f"{prefix}{self.n}"
+
+    # ---- colors
+    def color(self, value, depth=0):
+        """Return (css, opacity) or None."""
+        if value is None:
+            return None
+        v = value.strip()
+        if v.startswith("#"):
+            h = v[1:]
+            if not re.fullmatch(r"[0-9a-fA-F]+", h) or len(h) not in (3, 4, 6, 8):
+                self.warn(f"invalid color: {v}")
+                return None
+            if len(h) in (3, 4):
+                h = "".join(c * 2 for c in h)
+            if len(h) == 6:
+                return "#" + h.upper(), 1.0
+            return "#" + h[2:].upper(), int(h[:2], 16) / 255.0
+        m = re.match(r"@\+?(?:(\w+):)?color/(.+)$", v)
+        if m:
+            pkg, name = m.groups()
+            if pkg == "android" and name in BUILTIN_COLORS:
+                return BUILTIN_COLORS[name]
+            if pkg is None and name in self.colors and depth < 10:
+                return self.color(self.colors[name], depth + 1)
+        self.warn(f"unresolved color ({v}); using --default-color")
+        return None
+
+    def paint(self, el, kind):
+        """Return (paint, opacity) for fill/stroke, including gradients."""
+        key = kind + "Color"
+        for ch in el:
+            if local(ch.tag) == "attr" and ch.get("name", "").split(":")[-1] == key:
+                for inner in ch:
+                    t = local(inner.tag)
+                    if t == "gradient":
+                        return self.gradient(inner)
+                    if t == "selector":
+                        for it in inner:
+                            c = self.color(attrs(it).get("color"))
+                            if c:
+                                return c
+        v = attrs(el).get(key)
+        if v is None or v.strip() == "":
+            return "none", 1.0
+        c = self.color(v)
+        return c if c else (self.o.default_color, 1.0)
+
+    def gradient(self, g):
+        a = attrs(g)
+        typ = a.get("type", "linear")
+        stops = []
+        for it in g:
+            if local(it.tag) == "item":
+                ia = attrs(it)
+                c = self.color(ia.get("color")) or (self.o.default_color, 1.0)
+                stops.append((num(ia.get("offset"), 0.0), c))
+        if not stops:
+            for key, off in (("startColor", 0.0), ("centerColor", 0.5), ("endColor", 1.0)):
+                if key in a:
+                    c = self.color(a[key]) or (self.o.default_color, 1.0)
+                    stops.append((off, c))
+        if not stops:
+            return "none", 1.0
+        if typ == "sweep":
+            self.warn("'sweep' gradient does not exist in SVG; using the first color")
+            return stops[0][1]
+        gid = self.new_id("grad")
+        d2, d3 = self.pad(2), self.pad(3)
+        spread = TILE.get(a.get("tileMode", "clamp"), "pad")
+        if typ == "radial":
+            head = (
+                f'<radialGradient id="{gid}" gradientUnits="userSpaceOnUse" '
+                f'cx="{fmt(num(a.get("centerX"), 0))}" cy="{fmt(num(a.get("centerY"), 0))}" '
+                f'r="{fmt(num(a.get("gradientRadius"), 0))}" spreadMethod="{spread}">'
+            )
+            tail = "</radialGradient>"
+        else:
+            head = (
+                f'<linearGradient id="{gid}" gradientUnits="userSpaceOnUse" '
+                f'x1="{fmt(num(a.get("startX"), 0))}" y1="{fmt(num(a.get("startY"), 0))}" '
+                f'x2="{fmt(num(a.get("endX"), 0))}" y2="{fmt(num(a.get("endY"), 0))}" '
+                f'spreadMethod="{spread}">'
+            )
+            tail = "</linearGradient>"
+        self.defs.append(d2 + head)
+        for off, (css, op) in stops:
+            s = f'<stop offset="{fmt(off)}" stop-color="{css}"'
+            if op < 1:
+                s += f' stop-opacity="{fmt(op)}"'
+            self.defs.append(d3 + s + "/>")
+        self.defs.append(d2 + tail)
+        return f"url(#{gid})", 1.0
+
+    # ---- elements
+    def path(self, el, d):
+        a = attrs(el)
+        data = a.get("pathData")
+        if not data:
+            self.warn("<path> without pathData was ignored")
+            return []
+        if data.startswith("@"):
+            self.warn(f"pathData via resource ({data}) is not supported; path ignored")
+            return []
+        at = [("d", " ".join(data.split()))]
+
+        fill, fo = self.paint(el, "fill")
+        at.append(("fill", fill))
+        op = fo * num(a.get("fillAlpha"), 1.0)
+        if fill != "none" and op < 1:
+            at.append(("fill-opacity", fmt(op)))
+        if a.get("fillType", "").lower() in ("evenodd", "1"):
+            at.append(("fill-rule", "evenodd"))
+
+        stroke, so = self.paint(el, "stroke")
+        if stroke != "none":
+            at.append(("stroke", stroke))
+            at.append(("stroke-width", fmt(num(a.get("strokeWidth"), 0.0))))
+            sop = so * num(a.get("strokeAlpha"), 1.0)
+            if sop < 1:
+                at.append(("stroke-opacity", fmt(sop)))
+            cap = a.get("strokeLineCap")
+            if cap in ("butt", "round", "square"):
+                at.append(("stroke-linecap", cap))
+            join = a.get("strokeLineJoin")
+            if join in ("miter", "round", "bevel"):
+                at.append(("stroke-linejoin", join))
+            ml = num(a.get("strokeMiterLimit"))
+            if ml is not None and ml != 4:
+                at.append(("stroke-miterlimit", fmt(ml)))
+            ts = num(a.get("trimPathStart"), 0.0)
+            te = num(a.get("trimPathEnd"), 1.0)
+            to = num(a.get("trimPathOffset"), 0.0)
+            if (ts, te, to) != (0.0, 1.0, 0.0):
+                length = max(0.0, min(1.0, te - ts))
+                start = (ts + to) % 1.0
+                at.append(("pathLength", "1"))
+                at.append(("stroke-dasharray", f"{fmt(length, 6)} {fmt(1 - length, 6)}"))
+                at.append(("stroke-dashoffset", fmt(-start, 6)))
+        return [self.pad(d) + "<path " + " ".join(attr(k, v) for k, v in at) + "/>"]
+
+    def group(self, el, d):
+        a = attrs(el)
+        rot = num(a.get("rotation"), 0.0)
+        px, py = num(a.get("pivotX"), 0.0), num(a.get("pivotY"), 0.0)
+        sx, sy = num(a.get("scaleX"), 1.0), num(a.get("scaleY"), 1.0)
+        tx, ty = num(a.get("translateX"), 0.0), num(a.get("translateY"), 0.0)
+        # Android: T(pivot+translate) * R * S * T(-pivot)
+        t = []
+        if tx + px or ty + py:
+            t.append(f"translate({fmt(tx + px)} {fmt(ty + py)})")
+        if rot:
+            t.append(f"rotate({fmt(rot)})")
+        if sx != 1 or sy != 1:
+            t.append(f"scale({fmt(sx)} {fmt(sy)})")
+        if (px or py) and t:
+            t.append(f"translate({fmt(-px)} {fmt(-py)})")
+        head = "<g" + (f' transform="{" ".join(t)}"' if t else "") + ">"
+        return [self.pad(d) + head] + self.children(el, d + 1) + [self.pad(d) + "</g>"]
+
+    def children(self, el, d):
+        out, depth = [], 0
+        for ch in el:
+            t = local(ch.tag)
+            if t == "clip-path":
+                data = attrs(ch).get("pathData")
+                if not data or data.startswith("@"):
+                    self.warn("<clip-path> without valid pathData ignored")
+                    continue
+                cid = self.new_id("clip")
+                self.defs.append(
+                    f'{self.pad(2)}<clipPath id="{cid}"><path {attr("d", " ".join(data.split()))}/></clipPath>'
+                )
+                out.append(f'{self.pad(d + depth)}<g clip-path="url(#{cid})">')
+                depth += 1  # the clip applies to the following siblings
+            elif t == "path":
+                out += self.path(ch, d + depth)
+            elif t == "group":
+                out += self.group(ch, d + depth)
+            elif t == "attr":
+                continue
+            else:
+                self.warn(f"element <{t}> is not supported; ignored")
+        while depth:
+            depth -= 1
+            out.append(self.pad(d + depth) + "</g>")
+        return out
+
+    # ---- root
+    def convert(self, root):
+        if local(root.tag) != "vector":
+            raise NotAVector(f"root is <{local(root.tag)}>, not <vector>")
+        a = attrs(root)
+        vw, vh = num(a.get("viewportWidth")), num(a.get("viewportHeight"))
+        w, h = num(a.get("width")), num(a.get("height"))
+        vw, vh = vw or w or 24.0, vh or h or 24.0
+        w, h = w or vw, h or vh
+        o = self.o
+        if o.width or o.height:
+            if o.width and o.height:
+                w, h = o.width, o.height
+            elif o.width:
+                w, h = o.width, o.width * vh / vw
+            else:
+                w, h = o.height * vw / vh, o.height
+        elif o.scale:
+            w, h = w * o.scale, h * o.scale
+
+        wrap = None
+        tint = self.color(a.get("tint")) if a.get("tint") else None
+        if tint:
+            if o.apply_tint and a.get("tintMode", "src_in") == "src_in":
+                fid = self.new_id("tint")
+                css, op = tint
+                self.defs.append(
+                    f'{self.pad(2)}<filter id="{fid}" x="0" y="0" width="100%" height="100%" '
+                    f'color-interpolation-filters="sRGB"><feFlood flood-color="{css}" '
+                    f'flood-opacity="{fmt(op)}"/><feComposite in2="SourceAlpha" operator="in"/></filter>'
+                )
+                wrap = fid
+            else:
+                self.warn("android:tint ignored (use --apply-tint; only tintMode src_in is supported)")
+
+        body = self.children(root, 2 if wrap else 1)
+        if wrap:
+            body = [f'{self.pad(1)}<g filter="url(#{wrap})">'] + body + [self.pad(1) + "</g>"]
+
+        svg_at = [("xmlns", "http://www.w3.org/2000/svg")]
+        if not o.no_size:
+            svg_at += [("width", fmt(w)), ("height", fmt(h))]
+        svg_at.append(("viewBox", f"0 0 {fmt(vw)} {fmt(vh)}"))
+        alpha = num(a.get("alpha"), 1.0)
+        if alpha < 1:
+            svg_at.append(("opacity", fmt(alpha)))
+
+        lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+                 "<svg " + " ".join(attr(k, v) for k, v in svg_at) + ">"]
+        if self.defs:
+            lines.append(self.pad(1) + "<defs>")
+            lines += self.defs
+            lines.append(self.pad(1) + "</defs>")
+        lines += body
+        lines.append("</svg>")
+        return self.nl.join(lines) + "\n"
+
+
+# ----------------------------------------------------------------- CLI
+def collect(inputs, recursive):
+    files, explicit = [], set()
+    for i in inputs:
+        if i == "-":
+            files.append("-")
+            explicit.add("-")
+        elif os.path.isdir(i):
+            if recursive:
+                for dp, _, fns in os.walk(i):
+                    files += [os.path.join(dp, f) for f in sorted(fns) if f.lower().endswith(".xml")]
+            else:
+                files += [os.path.join(i, f) for f in sorted(os.listdir(i)) if f.lower().endswith(".xml")]
+        elif os.path.isfile(i):
+            files.append(i)
+            explicit.add(i)
+        else:
+            print(f"{SCRIPT}: error: '{i}' not found.", file=sys.stderr)
+            sys.exit(1)
+    return files, explicit
+
+
+def out_path(src, out, multi):
+    if out == "-":
+        return None
+    if out:
+        if multi or os.path.isdir(out) or out.endswith(os.sep):
+            os.makedirs(out, exist_ok=True)
+            return os.path.join(out, os.path.splitext(os.path.basename(src))[0] + ".svg")
+        return out
+    return None if src == "-" else os.path.splitext(src)[0] + ".svg"
+
+
+def auto_colors(src):
+    if src == "-":
+        return {}
+    res = os.path.dirname(os.path.abspath(src))
+    cand = os.path.join(os.path.dirname(res), "values", "colors.xml")
+    return load_colors(cand) if os.path.isfile(cand) else {}
+
+
+def main():
+    p = argparse.ArgumentParser(
+        prog=SCRIPT,
+        description="Convert Android Vector Drawable (XML) to SVG.",
+        epilog="Examples:\n"
+               f"  {SCRIPT} ic_logo.xml                  # writes ic_logo.svg\n"
+               f"  {SCRIPT} ic_logo.xml -o logo.svg --width 512\n"
+               f"  {SCRIPT} res/drawable -r -o svgs/     # recursive batch\n"
+               f"  cat ic.xml | {SCRIPT} - > ic.svg      # stdin -> stdout\n",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    p.add_argument("inputs", nargs="+", metavar="INPUT", help="input .xml file(s), directories, or '-' (stdin)")
+    p.add_argument("-o", "--output", help="output file, directory (batch mode) or '-' (stdout)")
+    p.add_argument("-r", "--recursive", action="store_true", help="scan directories recursively")
+    p.add_argument("--width", type=float, help="final SVG width (height is proportional)")
+    p.add_argument("--height", type=float, help="final SVG height (width is proportional)")
+    p.add_argument("--scale", type=float, help="multiply the original width/height")
+    p.add_argument("--no-size", action="store_true", help="omit width/height (SVG scales via viewBox)")
+    p.add_argument("--default-color", default="currentColor",
+                   help="color used for unresolved references, e.g. ?attr/... (default: currentColor)")
+    p.add_argument("--colors", action="append", default=[], metavar="colors.xml",
+                   help="colors file used to resolve @color/x (repeatable; auto-detects ../values/colors.xml)")
+    p.add_argument("--apply-tint", action="store_true", help="apply android:tint (tintMode src_in) via an SVG filter")
+    p.add_argument("--indent", type=int, default=2, help="indentation spaces (default: 2)")
+    p.add_argument("--minify", action="store_true", help="compact output, no indentation")
+    p.add_argument("-q", "--quiet", action="store_true", help="suppress warnings and progress messages")
+    p.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
+    o = p.parse_args()
 
-    # --- Handle 8-digit hex colors (#AARRGGBB) ---
-    # Extract alpha channel and convert to fill-opacity / stroke-opacity
-    if echo "$line" | grep -qE '(fill|stroke)="#[0-9A-Fa-f]{8}"'; then
-        for attr in fill stroke; do
-            color=$(echo "$line" | grep -oP "${attr}=\"#\K[0-9A-Fa-f]{8}" | head -1)
-            if [ -n "$color" ]; then
-                alpha=${color:0:2}
-                rgb=${color:2:6}
-                # Convert hex alpha to decimal opacity (0.00 - 1.00)
-                alpha_dec=$(printf "%.2f" "$(echo "scale=4; $((16#${alpha})) / 255" | bc)")
-                line=$(echo "$line" | sed "s/${attr}=\"#${color}\"/${attr}=\"#${rgb}\" ${attr}-opacity=\"${alpha_dec}\"/g")
-            fi
-        done
-    fi
+    files, explicit = collect(o.inputs, o.recursive)
+    if not files:
+        print(f"{SCRIPT}: no .xml files found.", file=sys.stderr)
+        return 1
+    multi = len(files) > 1
+    extra = {}
+    for c in o.colors:
+        extra.update(load_colors(c))
 
-    # --- Remove unsupported Android-specific attributes ---
-    line=$(echo "$line" | sed -E 's/ android:(name|alpha|strokeMiterLimit|trimPathStart|trimPathEnd|trimPathOffset|autoMirrored|tint|tintMode)="[^"]*"//g')
+    errors = 0
+    for src in files:
+        def warn(msg, s=src):
+            if not o.quiet:
+                print(f"{SCRIPT}: warning [{s}]: {msg}", file=sys.stderr)
+        try:
+            text = sys.stdin.read() if src == "-" else open(src, encoding="utf-8-sig").read()
+            root = load_xml(text)
+            colors = {**auto_colors(src), **extra}
+            svg = Converter(o, colors, warn).convert(root)
+        except NotAVector as e:
+            if src in explicit:
+                print(f"{SCRIPT}: error [{src}]: {e}", file=sys.stderr)
+                errors += 1
+            elif not o.quiet:
+                print(f"{SCRIPT}: skipped [{src}]: {e}", file=sys.stderr)
+            continue
+        except (ET.ParseError, OSError, UnicodeDecodeError) as e:
+            print(f"{SCRIPT}: error [{src}]: {e}", file=sys.stderr)
+            errors += 1
+            continue
 
-    # --- Strip any remaining "android:" prefixes ---
-    line=$(echo "$line" | sed 's/android://g')
+        dest = out_path(src, o.output, multi)
+        if dest is None:
+            sys.stdout.write(svg)
+        else:
+            with open(dest, "w", encoding="utf-8") as f:
+                f.write(svg)
+            if not o.quiet:
+                print(f"OK: {src} -> {dest}", file=sys.stderr)
+    return 1 if errors else 0
 
-    # --- Remove empty attribute artifacts (double spaces) ---
-    line=$(echo "$line" | sed -E 's/  +/ /g')
 
-    echo "$line" >> "$OUTPUT"
-done
-
-# 4. Close SVG tag
-echo "</svg>" >> "$OUTPUT"
-
-echo "Conversion complete: $OUTPUT"
+if __name__ == "__main__":
+    sys.exit(main())
