@@ -10,6 +10,13 @@ Backends (auto-detected, override with --backend):
               gnome-screenshot (GNOME), spectacle (KDE Plasma)
     X11     : scrot, maim, import (ImageMagick)
 
+Quick editor (merged from screenshot-edit):
+    -E / --edit-last  opens the last screenshot (or the clipboard image) in a
+                      fast image editor (default: pinta).
+    -ed / --editor B  sets and saves the default editor B in the config file.
+    Invoked through a symlink named "screenshot-edit", the script opens the
+    last screenshot right away (no arguments needed).
+
 Awesome WM:
     -- Print Screen
     awful.key({ }, "Print", function()
@@ -21,11 +28,13 @@ Hyprland (hyprland.conf):
     bind = SHIFT, Print, exec, ~/.shell_utils/scripts/print-screen -a -b -n
     bind = CTRL, Print, exec, ~/.shell_utils/scripts/print-screen -w -b -n
     bind = ALT, Print, exec, ~/.shell_utils/scripts/print-screen -a -e
+    bind = SUPER, Print, exec, ~/.shell_utils/scripts/print-screen -E
 
 Sway (config):
     bindsym Print       exec ~/.shell_utils/scripts/print-screen -f -b -n
     bindsym Shift+Print exec ~/.shell_utils/scripts/print-screen -a -b -n
     bindsym Ctrl+Print  exec ~/.shell_utils/scripts/print-screen -a -t -n
+    bindsym Mod4+Print  exec ~/.shell_utils/scripts/print-screen -E
 DOCUMENTATION
 
 doc() {
@@ -44,7 +53,7 @@ doc() {
 }
 
 readonly SCRIPT_NAME="${0##*/}"
-readonly VERSION="2.0.0"
+readonly VERSION="2.1.0"
 
 # ----------------------------------------------------------------------------
 # Configuration (every value can be overridden through the environment)
@@ -57,6 +66,11 @@ format="${format:-png}"          # png | jpg
 ocr_lang="${ocr_lang:-eng}"      # tesseract language(s), e.g. "eng+por"
 editor="${editor:-}"             # force an annotation tool (satty, swappy...)
 
+# Quick editor (screenshot-edit feature): default editor + persistent config
+default_editor="${default_editor:-pinta}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$SCRIPT_NAME"
+CONFIG_FILE="$CONFIG_DIR/$SCRIPT_NAME.conf"
+
 [[ -r $icon ]] || icon="camera-photo"
 
 # ----------------------------------------------------------------------------
@@ -68,6 +82,7 @@ DO_BEEP="${BEEP:-0}"
 DO_NOTIFY="${NOTIFY:-0}"
 DO_CLIP=1
 DO_EDIT=0
+DO_EDIT_LAST=0
 DO_OCR=0
 DO_VIEW=0
 DO_CHECK=0
@@ -79,12 +94,17 @@ SESSION=""
 COMPOSITOR=""
 FREEZE_PID=""
 TMP_FILE=""
+EDITOR_BIN=""
+NEW_EDITOR=""
 file=""
+LAST_FILE_LOG="/tmp/last-screenshot-file.log"
 
 # ----------------------------------------------------------------------------
 # Helpers: dependency checks, alerts (printf + notify-send)
 # ----------------------------------------------------------------------------
 have() { command -v -- "$1" >/dev/null 2>&1; }
+
+log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*" >&2; }
 
 pkg_hint() {
     case $1 in
@@ -561,11 +581,109 @@ view_clipboard() {
 }
 
 # ----------------------------------------------------------------------------
+# Quick editor (merged from screenshot-edit)
+# Opens the last screenshot (or the clipboard image) in a fast image editor.
+# The default editor is persisted in $CONFIG_FILE.
+# ----------------------------------------------------------------------------
+
+# Reads the saved editor from the config file (key SCREENSHOT_EDITOR=).
+# The key has a dedicated name, so it never conflicts with the EDITOR
+# variable of the environment (usually a terminal editor such as nvim).
+load_editor() {
+    EDITOR_BIN=$default_editor
+    if [[ -f $CONFIG_FILE ]]; then
+        # shellcheck disable=SC1090
+        source "$CONFIG_FILE" 2>/dev/null || true
+        EDITOR_BIN=${SCREENSHOT_EDITOR:-$default_editor}
+    fi
+}
+
+# set_default_editor BINARY -> validates and saves it to the config file
+set_default_editor() {
+    local bin=$1
+    have "$bin" || die "Editor not found in PATH: $bin"
+    mkdir -p -- "$CONFIG_DIR" 2>/dev/null || die "Cannot create directory: $CONFIG_DIR"
+    printf 'SCREENSHOT_EDITOR=%q\n' "$bin" >"$CONFIG_FILE" || die "Cannot write $CONFIG_FILE"
+    EDITOR_BIN=$bin
+    log "Editor set to '$bin' in $CONFIG_FILE"
+}
+
+# is_image_file PATH -> true when the file starts with a known image signature
+is_image_file() {
+    local sig
+    [[ -s $1 ]] || return 1
+    sig=$(head -c 4 -- "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    [[ $sig == 89504e47 || $sig == ffd8ff* || $sig == 47494638 || $sig == 52494646 ]]
+}
+
+# clipboard_to_file OUTFILE -> dumps an image from the clipboard (png/jpeg)
+clipboard_to_file() {
+    local out=$1 mime
+    if [[ $SESSION == wayland ]] && have wl-paste; then
+        for mime in image/png image/jpeg; do
+            wl-paste --type "$mime" >"$out" 2>/dev/null && is_image_file "$out" && return 0
+        done
+    fi
+    if have xclip; then
+        for mime in image/png image/jpeg; do
+            xclip -selection clipboard -t "$mime" -o >"$out" 2>/dev/null && is_image_file "$out" && return 0
+        done
+    fi
+    if have xsel; then
+        xsel --clipboard --output >"$out" 2>/dev/null && is_image_file "$out" && return 0
+    fi
+    return 1
+}
+
+# Resolves the editor target: last logged screenshot, else clipboard image.
+# Result in EDIT_TARGET.
+EDIT_TARGET=""
+resolve_edit_target() {
+    local candidate tmp_img
+    EDIT_TARGET=""
+
+    # 1) last screenshot recorded by this script
+    if [[ -f $LAST_FILE_LOG ]]; then
+        candidate=$(tail -n1 -- "$LAST_FILE_LOG" 2>/dev/null || true)
+        if [[ -n $candidate && -f $candidate ]]; then
+            EDIT_TARGET=$candidate
+            log "Opening last screenshot: $EDIT_TARGET"
+            return 0
+        fi
+    fi
+
+    # 2) fallback: image from the clipboard (temp file is kept on purpose,
+    #    some editors detach from the shell before reading the file)
+    tmp_img=$(mktemp --suffix=.png "${TMPDIR:-/tmp}/screenshot-edit.XXXXXX") ||
+        die "Could not create a temporary file."
+    if clipboard_to_file "$tmp_img"; then
+        EDIT_TARGET=$tmp_img
+        log "No screenshot file found; using clipboard image."
+        return 0
+    fi
+    rm -f -- "$tmp_img"
+    return 1
+}
+
+# Standalone mode (no capture): open last screenshot / clipboard and exec.
+edit_last_standalone() {
+    have "$EDITOR_BIN" || die "Editor not found in PATH: $EDITOR_BIN (use -ed <binary> to change it)"
+    resolve_edit_target || die "No screenshot file and no image in the clipboard."
+    exec "$EDITOR_BIN" "$EDIT_TARGET"
+}
+
+# After a fresh capture (-E together with a capture mode): open $1 in the editor.
+open_in_editor() {
+    have "$EDITOR_BIN" || { warn_missing "$EDITOR_BIN" "Quick editor"; return 1; }
+    "$EDITOR_BIN" "$1"
+}
+
+# ----------------------------------------------------------------------------
 # Doctor: report which tools are installed for the detected environment
 # ----------------------------------------------------------------------------
 run_check() {
     local cmd missing=0
-    local -a required=() optional=(notify-send paplay tesseract satty swappy imv jq)
+    local -a required=() optional=(notify-send paplay tesseract satty swappy imv jq xsel)
 
     case $BACKEND in
         grim)
@@ -582,10 +700,12 @@ run_check() {
         maim)             required=(maim xclip xdotool) ;;
         import)           required=(import xclip xdotool) ;;
     esac
+    # the quick editor is optional: only needed for -E / -ed
+    optional+=("$EDITOR_BIN")
 
     printf '%s v%s\n\n' "$SCRIPT_NAME" "$VERSION"
-    printf '  Session    : %s\n  Compositor : %s\n  Backend    : %s\n\n' \
-        "$SESSION" "$COMPOSITOR" "$BACKEND"
+    printf '  Session    : %s\n  Compositor : %s\n  Backend    : %s\n  Editor     : %s\n  Config     : %s\n\n' \
+        "$SESSION" "$COMPOSITOR" "$BACKEND" "$EDITOR_BIN" "$CONFIG_FILE"
 
     printf 'Required:\n'
     for cmd in "${required[@]}"; do
@@ -623,6 +743,9 @@ Usage: ${SCRIPT_NAME} [options]
 Example: ${SCRIPT_NAME} -f -b          (full screen + shutter sound)
          ${SCRIPT_NAME} -a -e          (select an area, then annotate)
          ${SCRIPT_NAME} -a -d 3 -n     (area, 3s delay, notification)
+         ${SCRIPT_NAME} -E             (open last screenshot in the editor)
+         ${SCRIPT_NAME} -ed gimp       (save gimp as default editor and open)
+         ${SCRIPT_NAME} -a -E          (select an area, then open in editor)
 
 Capture modes:
     -f,  --full           Entire screen (all outputs).
@@ -638,6 +761,14 @@ Options:
     -v,  --view           Open the screenshot in an image viewer. Without a
                           capture mode, shows the image in the clipboard.
     -e,  --edit           Annotate with satty / swappy / gimp.
+    -E,  --edit-last      Quick editor (default: ${EDITOR_BIN:-$default_editor}). Without a capture mode,
+                          opens the last screenshot, or the clipboard image
+                          when there is none. With a capture mode, opens the
+                          new screenshot after capturing it.
+    -ed, --editor BIN     Set the default quick editor and save it to
+                          ${CONFIG_FILE/#$HOME/\~}
+                          (without a capture mode it also opens the last
+                          screenshot, like the old screenshot-edit).
     -t,  --ocr            Extract text (tesseract) and copy the TEXT.
     -c,  --cursor         Include the mouse cursor.
     -F,  --freeze         Freeze the screen while selecting (needs wayfreeze).
@@ -653,7 +784,11 @@ Options:
 Legacy aliases (still accepted): -p -sp -cp -ap -beep -msg
 
 Environment: default_dir, delay, beep, icon, format, ocr_lang, editor,
-             BEEP=1 and NOTIFY=1 (enable sound/notification by default).
+             default_editor, BEEP=1 and NOTIFY=1 (enable sound/notification
+             by default).
+
+Symlink tip: if this script is invoked as 'screenshot-edit' it behaves like
+the old standalone tool and opens the last screenshot with no arguments.
 
 By default the image is also copied to the clipboard.
 The final file path is printed to stdout, so it can be used in pipelines.
@@ -683,6 +818,9 @@ parse_args() {
             -n|--notify|-msg)           DO_NOTIFY=1 ;;
             -v|--view)                  DO_VIEW=1 ;;
             -e|--edit)                  DO_EDIT=1 ;;
+            -E|--edit-last)             DO_EDIT_LAST=1 ;;
+            -ed|--editor)               [[ -n ${2:-} ]] || die "option $1 requires an argument"
+                                        NEW_EDITOR=$2; shift ;;
             -t|--ocr)                   DO_OCR=1 ;;
             -c|--cursor)                CURSOR=1 ;;
             -F|--freeze)                FREEZE=1 ;;
@@ -698,7 +836,7 @@ parse_args() {
                                         BACKEND=$2; shift ;;
             # Info
             --check)                    DO_CHECK=1 ;;
-            -h|--help)                  usage; exit 0 ;;
+            -h|--help)                  load_editor; usage; exit 0 ;;
             -V|--version)               printf '%s v%s\n' "$SCRIPT_NAME" "$VERSION"; exit 0 ;;
             *)                          printf '%s: unknown option: %s\n\n' "$SCRIPT_NAME" "$1" >&2
                                         usage >&2; exit 2 ;;
@@ -729,17 +867,35 @@ finalize_options() {
 }
 
 main() {
-    (($#)) || { usage; exit 0; }
+    # Invoked as "screenshot-edit" (symlink): behave like the old small script
+    [[ $SCRIPT_NAME == screenshot-edit ]] && DO_EDIT_LAST=1
+
+    (($#)) || ((DO_EDIT_LAST)) || { load_editor; usage; exit 0; }
     parse_args "$@"
 
     detect_session
     detect_compositor
     choose_backend
+    load_editor
     [[ $SESSION == wayland ]] && sanitize_env
 
     if ((DO_CHECK)); then
         run_check
         exit $?
+    fi
+
+    # -ed: validate and persist the default editor.
+    # Without a capture mode it also opens the last screenshot (old behaviour).
+    if [[ -n $NEW_EDITOR ]]; then
+        set_default_editor "$NEW_EDITOR"
+        if [[ -z $MODE ]] && ((! DO_VIEW)); then
+            DO_EDIT_LAST=1
+        fi
+    fi
+
+    # Standalone quick editor: last screenshot / clipboard image
+    if [[ -z $MODE ]] && ((DO_EDIT_LAST)); then
+        edit_last_standalone
     fi
 
     # No capture mode: legacy standalone actions (-beep, -msg, -d)
@@ -792,9 +948,11 @@ main() {
 
     ((DO_NOTIFY)) && notify_done
 
-    printf '%s\n' "$file"
+    printf '%s\n' "$file" | tee -a "$LAST_FILE_LOG"
 
     ((DO_VIEW)) && view_image "$file"
+    # Quick editor on the freshly captured file (-E together with a capture mode)
+    ((DO_EDIT_LAST)) && open_in_editor "$file"
     wait 2>/dev/null
     exit 0
 }
