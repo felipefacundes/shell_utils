@@ -25,9 +25,23 @@ elif [[ "$1" = "-h" ]] || [[ "$1" = "--help" ]]; then
     exit 1
 fi
 
-response=$(curl -s "https://api.exchangerate-api.com/v4/latest/$coin")
-rate=$(echo "$response" | jq ".rates.${conversion}")
-if [ "$rate" == "null" ]; then
+# The second source is only used when the first one gives no rate.
+# It has the same ".rates" format, with about 30 currencies (USD, EUR and BRL included).
+sources=(
+    "https://api.exchangerate-api.com/v4/latest"
+    "https://allratestoday.com/api/open/latest"
+)
+
+for source in "${sources[@]}"; do
+    response=$(curl -s --connect-timeout 5 --max-time 10 "$source/$coin")
+    rate=$(echo "$response" | jq ".rates.${conversion}" 2>/dev/null)
+    [ -n "$rate" ] && [ "$rate" != "null" ] && break
+done
+
+if [ -z "$rate" ]; then
+    echo "Error getting quote: no response from the exchange rate sources"
+    exit 1
+elif [ "$rate" == "null" ]; then
     echo "Error getting quote: $(echo $response | jq '.error')"
 else
     echo $rate
