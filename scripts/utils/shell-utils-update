@@ -27,6 +27,7 @@ set -uo pipefail
 
 SHELL_UTILS_AUTO_UPDATE=${SHELL_UTILS_AUTO_UPDATE:=0}
 UPDATE_CHECK_INTERVAL=${UPDATE_CHECK_INTERVAL:=21600} # Interval in seconds (6 hours)
+MIN_NET_CHECK_INTERVAL=100
 TMPDIR="${TMPDIR:-/tmp}"
 CONFIG_DIR="${HOME}/.shell_utils_configs"
 CONFIG_FILE="${CONFIG_DIR}/shell_utils_update.conf"
@@ -548,7 +549,10 @@ esac
 # ---------------------------------------------------------------------------
 # Connectivity check.
 # ---------------------------------------------------------------------------
-if ! git ls-remote "https://github.com/$GITHUB_REPO.git" HEAD &>/dev/null; then
+if [ "$UPDATE_CHECK_INTERVAL" -lt "$MIN_NET_CHECK_INTERVAL" ] && ! GIT_TERMINAL_PROMPT=0 timeout -k 1s 3s git ls-remote "https://github.com/$GITHUB_REPO.git" HEAD &>/dev/null; then
+    log_message "${MESSAGES[error_no_internet]}"
+    exit 1
+elif ! git ls-remote "https://github.com/$GITHUB_REPO.git" HEAD &>/dev/null; then
     log_message "${MESSAGES[error_no_internet]}"
     exit 1
 fi
