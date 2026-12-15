@@ -1,0 +1,2191 @@
+#!/usr/bin/env bash
+# License: GPLv3
+# Credits: Felipe Facundes
+
+# =============================================================================
+#  selector-audio
+#  Seletor de som do sistema + diagnóstico de áudio mudo para Linux.
+#
+#  Funciona com PipeWire (pipewire-pulse) ou PulseAudio, porque usa pactl.
+#  Interface bonita com gum (https://github.com/charmbracelet/gum).
+#
+#  Uso:
+#    selector-audio              abre o seletor interativo
+#    selector-audio --diagnose   diagnóstico em texto (retorna 1 se achar alertas)
+#    selector-audio --panel      relatório técnico completo
+#    selector-audio --help
+#
+#  Dependências: bash 4+, pactl (libpulse / pulseaudio-utils), gum para a TUI.
+#  Opcionais: amixer/alsamixer (alsa-utils), parec, pw-play/paplay, ffmpeg.
+# =============================================================================
+
+APP_NAME="selector-audio"
+APP_VERSION="1.0.0"
+
+HAS_GUM=0
+HAS_PACTL=0
+USE_GUM=0
+PLAIN_MODE=0
+UI_HEIGHT=14
+WORK_DIR=""
+DIAG_ISSUES=0
+
+command -v gum   >/dev/null 2>&1 && HAS_GUM=1
+command -v pactl >/dev/null 2>&1 && HAS_PACTL=1
+
+# ---------------------------------------------------------------------------
+# utilidades
+# ---------------------------------------------------------------------------
+has() { command -v "$1" >/dev/null 2>&1; }
+
+# Caminho temporário seguro mesmo quando o script é carregado via source.
+work_path() {
+  if [[ -n ${WORK_DIR:-} ]]; then
+    printf '%s/%s' "$WORK_DIR" "$1"
+  else
+    mktemp "${TMPDIR:-/tmp}/selector-audio-$1.XXXXXX"
+  fi
+}
+
+cleanup() {
+  [[ -n ${WORK_DIR:-} && -d $WORK_DIR ]] && rm -rf -- "$WORK_DIR"
+}
+trap cleanup EXIT INT TERM
+
+trunc() {
+  local s=$1 max=${2:-48}
+  if ((${#s} > max)); then printf '%s…' "${s:0:$((max - 1))}"; else printf '%s' "$s"; fi
+}
+
+# Remove o prefixo repetitivo do hardware para o nome caber no menu.
+# Ex.: "Celeron/... High Definition Audio Speakers" -> "Speakers"
+#      "Monitor of ... Audio HDMI / DisplayPort 3 Output" -> "mon. HDMI / DisplayPort 3 Output"
+short_desc() {
+  local d=$1 max=${2:-48} mon=""
+  if [[ $d == "Monitor of "* ]]; then
+    mon="mon. "
+    d=${d#Monitor of }
+  fi
+  if [[ $d == *" Audio "* ]]; then d=${d##* Audio }; fi
+  printf '%s%s' "$mon" "$(trunc "$d" "$max")"
+}
+
+clear_screen() {
+  if [[ -t 1 && ${TERM:-dumb} != dumb ]]; then printf '\033[2J\033[H'; fi
+}
+
+lower() { printf '%s' "${1,,}"; }
+
+# Extrai o número de um valor como "off · 100%" -> "100". Vazio se não houver.
+pct_number() {
+  local s=${1##* }
+  s=${s%\%}
+  [[ $s =~ ^[0-9]+$ ]] && printf '%s' "$s"
+}
+
+is_browser() {
+  local s
+  s=$(lower "$1")
+  case $s in
+    *firefox* | *chrome* | *chromium* | *brave* | *edge* | *opera* | *vivaldi* | *zen* | *librewolf* | *waterfox*)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# camada visual (gum)
+# ---------------------------------------------------------------------------
+ui_title_box() {
+  gum style --border rounded --border-foreground 212 --padding "0 2" --margin "0 0 1 0" \
+    "$(gum style --bold --foreground 212 "♪ $APP_NAME") $(gum style --foreground 244 "· $1")"
+}
+
+ui_section() {
+  if ((USE_GUM)); then gum style --bold --foreground 117 "  $*"; else printf '\n== %s ==\n' "$*"; fi
+}
+
+ui_ok() {
+  if ((USE_GUM)); then gum style --foreground 82 "  ✔ $*"; else printf '✔ %s\n' "$*"; fi
+}
+
+ui_warn() {
+  if ((USE_GUM)); then gum style --foreground 214 "  ⚠ $*"; else printf '⚠ %s\n' "$*"; fi
+}
+
+ui_err() {
+  if ((USE_GUM)); then gum style --foreground 196 "  ✖ $*"; else printf '✖ %s\n' "$*" >&2; fi
+}
+
+ui_info() {
+  if ((USE_GUM)); then gum style --foreground 117 "  ℹ $*"; else printf 'ℹ %s\n' "$*"; fi
+}
+
+ui_dim() {
+  if ((USE_GUM)); then gum style --foreground 244 "  $*"; else printf '%s\n' "$*"; fi
+}
+
+ui_kv() {
+  if ((USE_GUM)); then
+    printf '  %s  %s\n' "$(gum style --foreground 244 "$1")" "$(gum style --foreground 255 "$2")"
+  else
+    printf '  %-18s %s\n' "$1" "$2"
+  fi
+}
+
+ui_choose() {
+  local header=$1
+  shift
+  printf '%s\n' "$@" | gum choose --header "$header" --cursor "❯ " --height "$UI_HEIGHT"
+}
+
+ui_filter() {
+  local header=$1
+  shift
+  printf '%s\n' "$@" | gum filter --header "$header" --height "$UI_HEIGHT" --placeholder "digite para filtrar…"
+}
+
+ui_confirm() {
+  local prompt=$1 default=${2:-no}
+  if ((USE_GUM)); then
+    gum confirm "$prompt" --default "$default" --affirmative "Sim" --negative "Não"
+  else
+    local ans
+    read -r -p "$prompt [s/N] " ans
+    case ${ans,,} in s | sim | y | yes) return 0 ;; *) return 1 ;; esac
+  fi
+}
+
+ui_input() {
+  local placeholder=$1
+  if ((USE_GUM)); then gum input --placeholder "$placeholder"; else read -r -p "$placeholder: " _x; printf '%s' "$_x"; fi
+}
+
+pause() {
+  if ((USE_GUM)); then gum style --foreground 244 "  ↵ Enter para continuar"; fi
+  read -r _ || true
+}
+
+sub_header() {
+  clear_screen
+  if ((USE_GUM)); then
+    gum style --bold --foreground 212 "  ♪ $1"
+    gum style --foreground 244 "  $2"
+  else
+    printf '\n== %s ==\n%s\n' "$1" "$2"
+  fi
+  echo
+}
+
+# pick_one: recebe itens "valor<TAB>rótulo" e devolve o valor escolhido.
+# Retorna 1 quando o usuário escolhe Voltar ou cancela.
+pick_one() {
+  local header=$1
+  shift
+  local -a items=("$@") labels=()
+  local it label seen=$'\n' i
+  for i in "${!items[@]}"; do
+    it=${items[i]}
+    label=${it#*$'\t'}
+    if [[ $seen == *$'\n'"$label"$'\n'* ]]; then label="$label #$i"; fi
+    seen+="$label"$'\n'
+    labels+=("$label")
+  done
+  local choice
+  choice=$(ui_choose "$header" "${labels[@]}" "↩  Voltar") || return 1
+  [[ $choice == "↩  Voltar" ]] && return 1
+  for i in "${!labels[@]}"; do
+    if [[ ${labels[i]} == "$choice" ]]; then printf '%s' "${items[i]%%$'\t'*}"; return 0; fi
+  done
+  return 1
+}
+
+pick_filter() {
+  local header=$1
+  shift
+  local -a items=("$@") labels=()
+  local it label seen=$'\n' i
+  for i in "${!items[@]}"; do
+    it=${items[i]}
+    label=${it#*$'\t'}
+    if [[ $seen == *$'\n'"$label"$'\n'* ]]; then label="$label #$i"; fi
+    seen+="$label"$'\n'
+    labels+=("$label")
+  done
+  local choice
+  choice=$(ui_filter "$header" "${labels[@]}") || return 1
+  for i in "${!labels[@]}"; do
+    if [[ ${labels[i]} == "$choice" ]]; then printf '%s' "${items[i]%%$'\t'*}"; return 0; fi
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# servidor de áudio e parsers do pactl
+# ---------------------------------------------------------------------------
+init_audio() { ((HAS_PACTL)) && pactl info >/dev/null 2>&1; }
+
+server_label() {
+  LC_ALL=C pactl info 2>/dev/null | awk -F': ' '/^Server Name:/ {print $2; exit}'
+}
+
+is_pipewire() { [[ $(server_label) == *PipeWire* ]]; }
+
+get_default_sink() {
+  local s
+  if s=$(pactl get-default-sink 2>/dev/null) && [[ -n $s ]]; then printf '%s' "$s"; return; fi
+  LC_ALL=C pactl info 2>/dev/null | awk -F': ' '/^Default Sink:/ {print $2; exit}'
+}
+
+get_default_source() {
+  local s
+  if s=$(pactl get-default-source 2>/dev/null) && [[ -n $s ]]; then printf '%s' "$s"; return; fi
+  LC_ALL=C pactl info 2>/dev/null | awk -F': ' '/^Default Source:/ {print $2; exit}'
+}
+
+# Campos: idx name desc mute vol state activeport portavail card
+pactl_sinks() {
+  LC_ALL=C pactl list sinks 2>/dev/null | awk '
+    function emit() {
+      if (name != "") {
+        pavail = "unknown"
+        for (i = 1; i <= pn; i++) if (pkey[i] == activeport) pavail = pav[i]
+        if (desc == "") desc = "-"
+        if (mute == "") mute = "-"
+        if (vol == "") vol = "-"
+        if (state == "") state = "-"
+        if (activeport == "") activeport = "-"
+        if (card == "") card = "-"
+        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", idx, name, desc, mute, vol, state, activeport, pavail, card
+      }
+      idx = name = desc = mute = vol = state = activeport = card = ""
+      pn = 0
+    }
+    /^Sink #[0-9]+/ { emit(); idx = $0; sub(/^Sink #/, "", idx); next }
+    /^[[:space:]]*Name: / { line = $0; sub(/^[[:space:]]*Name: /, "", line); name = line; next }
+    /^[[:space:]]*Description: / { line = $0; sub(/^[[:space:]]*Description: /, "", line); desc = line; next }
+    /^[[:space:]]*Mute: / { line = $0; sub(/^[[:space:]]*Mute: /, "", line); mute = line; next }
+    /^[[:space:]]*Volume: / { if (vol == "" && match($0, /[0-9]+%/)) vol = substr($0, RSTART, RLENGTH - 1); next }
+    /^[[:space:]]*State: / { line = $0; sub(/^[[:space:]]*State: /, "", line); state = line; next }
+    /^[[:space:]]*Active Port: / { line = $0; sub(/^[[:space:]]*Active Port: /, "", line); activeport = line; next }
+    /^[[:space:]]*device.name = / { line = $0; sub(/^[[:space:]]*device.name = "/, "", line); sub(/"$/, "", line); if (card == "") card = line; next }
+    /^[[:space:]]*Ports:/ { ports = 1; next }
+    ports && /^[[:space:]]*\[/ {
+      line = $0; sub(/^[[:space:]]*/, "", line)
+      key = line; sub(/:.*/, "", key)
+      pn++; pkey[pn] = key
+      if (line ~ /not available/) pav[pn] = "no"
+      else if (line ~ /available/) pav[pn] = "yes"
+      else pav[pn] = "unknown"
+      next
+    }
+    ports && !/^[[:space:]]*\[/ { ports = 0 }
+    END { emit() }
+  '
+}
+
+# Campos: idx name desc mute vol state activeport monitor portavail
+pactl_sources() {
+  LC_ALL=C pactl list sources 2>/dev/null | awk '
+    function emit() {
+      if (name != "") {
+        pavail = "unknown"
+        for (i = 1; i <= pn; i++) if (pkey[i] == activeport) pavail = pav[i]
+        if (desc == "") desc = "-"
+        if (mute == "") mute = "-"
+        if (vol == "") vol = "-"
+        if (state == "") state = "-"
+        if (activeport == "") activeport = "-"
+        if (monitor == "") monitor = "n/a"
+        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", idx, name, desc, mute, vol, state, activeport, monitor, pavail
+      }
+      idx = name = desc = mute = vol = state = activeport = monitor = ""
+      pn = 0
+    }
+    /^Source #[0-9]+/ { emit(); idx = $0; sub(/^Source #/, "", idx); next }
+    /^[[:space:]]*Name: / { line = $0; sub(/^[[:space:]]*Name: /, "", line); name = line; next }
+    /^[[:space:]]*Description: / { line = $0; sub(/^[[:space:]]*Description: /, "", line); desc = line; next }
+    /^[[:space:]]*Mute: / { line = $0; sub(/^[[:space:]]*Mute: /, "", line); mute = line; next }
+    /^[[:space:]]*Volume: / { if (vol == "" && match($0, /[0-9]+%/)) vol = substr($0, RSTART, RLENGTH - 1); next }
+    /^[[:space:]]*State: / { line = $0; sub(/^[[:space:]]*State: /, "", line); state = line; next }
+    /^[[:space:]]*Active Port: / { line = $0; sub(/^[[:space:]]*Active Port: /, "", line); activeport = line; next }
+    /^[[:space:]]*Monitor of Sink: / { line = $0; sub(/^[[:space:]]*Monitor of Sink: /, "", line); monitor = line; next }
+    /^[[:space:]]*Ports:/ { ports = 1; next }
+    ports && /^[[:space:]]*\[/ {
+      line = $0; sub(/^[[:space:]]*/, "", line)
+      key = line; sub(/:.*/, "", key)
+      pn++; pkey[pn] = key
+      if (line ~ /not available/) pav[pn] = "no"
+      else if (line ~ /available/) pav[pn] = "yes"
+      else pav[pn] = "unknown"
+      next
+    }
+    ports && !/^[[:space:]]*\[/ { ports = 0 }
+    END { emit() }
+  '
+}
+
+# Campos: idx app media bin sink mute corked vol
+pactl_sink_inputs() {
+  LC_ALL=C pactl list sink-inputs 2>/dev/null | awk '
+    function clean(s) { gsub(/\t/, " ", s); gsub(/\r/, "", s); return s }
+    function emit() {
+      if (idx != "") {
+        if (app == "") app = "?"
+        if (media == "") media = "-"
+        if (bin == "") bin = "-"
+        if (sink == "") sink = "-"
+        if (mute == "") mute = "-"
+        if (cork == "") cork = "-"
+        if (vol == "") vol = "-"
+        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", idx, clean(app), clean(media), clean(bin), sink, mute, cork, vol
+      }
+      idx = app = media = bin = sink = mute = cork = vol = ""
+      props = 0
+    }
+    /^Sink Input #[0-9]+/ { emit(); idx = $0; sub(/^Sink Input #/, "", idx); next }
+    /^[[:space:]]*Sink: [0-9]+/ { line = $0; sub(/^[[:space:]]*Sink: /, "", line); sink = line; next }
+    /^[[:space:]]*Mute: / { line = $0; sub(/^[[:space:]]*Mute: /, "", line); mute = line; next }
+    /^[[:space:]]*Corked: / { line = $0; sub(/^[[:space:]]*Corked: /, "", line); cork = line; next }
+    /^[[:space:]]*Volume: / { if (vol == "" && match($0, /[0-9]+%/)) vol = substr($0, RSTART, RLENGTH - 1); next }
+    /^[[:space:]]*Properties:/ { props = 1; next }
+    props && /^[[:space:]]*application.name = / { line = $0; sub(/^[[:space:]]*application.name = "/, "", line); sub(/"$/, "", line); if (app == "") app = line; next }
+    props && /^[[:space:]]*media.name = / { line = $0; sub(/^[[:space:]]*media.name = "/, "", line); sub(/"$/, "", line); if (media == "") media = line; next }
+    props && /^[[:space:]]*application.process.binary = / { line = $0; sub(/^[[:space:]]*application.process.binary = "/, "", line); sub(/"$/, "", line); if (bin == "") bin = line; next }
+    END { emit() }
+  '
+}
+
+# Campos: idx app media bin source mute corked vol
+pactl_source_outputs() {
+  LC_ALL=C pactl list source-outputs 2>/dev/null | awk '
+    function clean(s) { gsub(/\t/, " ", s); gsub(/\r/, "", s); return s }
+    function emit() {
+      if (idx != "") {
+        if (app == "") app = "?"
+        if (media == "") media = "-"
+        if (bin == "") bin = "-"
+        if (src == "") src = "-"
+        if (mute == "") mute = "-"
+        if (cork == "") cork = "-"
+        if (vol == "") vol = "-"
+        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", idx, clean(app), clean(media), clean(bin), src, mute, cork, vol
+      }
+      idx = app = media = bin = src = mute = cork = vol = ""
+      props = 0
+    }
+    /^Source Output #[0-9]+/ { emit(); idx = $0; sub(/^Source Output #/, "", idx); next }
+    /^[[:space:]]*Source: [0-9]+/ { line = $0; sub(/^[[:space:]]*Source: /, "", line); src = line; next }
+    /^[[:space:]]*Mute: / { line = $0; sub(/^[[:space:]]*Mute: /, "", line); mute = line; next }
+    /^[[:space:]]*Corked: / { line = $0; sub(/^[[:space:]]*Corked: /, "", line); cork = line; next }
+    /^[[:space:]]*Volume: / { if (vol == "" && match($0, /[0-9]+%/)) vol = substr($0, RSTART, RLENGTH - 1); next }
+    /^[[:space:]]*Properties:/ { props = 1; next }
+    props && /^[[:space:]]*application.name = / { line = $0; sub(/^[[:space:]]*application.name = "/, "", line); sub(/"$/, "", line); if (app == "") app = line; next }
+    props && /^[[:space:]]*media.name = / { line = $0; sub(/^[[:space:]]*media.name = "/, "", line); sub(/"$/, "", line); if (media == "") media = line; next }
+    props && /^[[:space:]]*application.process.binary = / { line = $0; sub(/^[[:space:]]*application.process.binary = "/, "", line); sub(/"$/, "", line); if (bin == "") bin = line; next }
+    END { emit() }
+  '
+}
+
+# Campos: cardname desc activeprofile alsacard
+pactl_cards() {
+  LC_ALL=C pactl list cards 2>/dev/null | awk '
+    function emit() {
+      if (name != "") {
+        if (desc == "") desc = "Placa de som"
+        if (active == "") active = "?"
+        if (alsacard == "") alsacard = "?"
+        printf "%s\t%s\t%s\t%s\n", name, desc, active, alsacard
+      }
+      name = desc = active = alsacard = ""
+    }
+    /^Card #[0-9]+/ { emit(); next }
+    /^[[:space:]]*Name: / { line = $0; sub(/^[[:space:]]*Name: /, "", line); name = line; next }
+    /^[[:space:]]*Description: / { line = $0; sub(/^[[:space:]]*Description: /, "", line); if (desc == "") desc = line; next }
+    /^[[:space:]]*Active Profile: / { line = $0; sub(/^[[:space:]]*Active Profile: /, "", line); active = line; next }
+    /^[[:space:]]*api.alsa.card = / { line = $0; sub(/^[[:space:]]*api.alsa.card = "/, "", line); sub(/"$/, "", line); alsacard = line; next }
+    END { emit() }
+  '
+}
+
+# Lista perfis de uma placa: linhas "ACTIVE<TAB>nome" ou "PROFILE<TAB>nome<TAB>linha completa"
+card_profiles() {
+  local card=$1
+  LC_ALL=C pactl list cards 2>/dev/null | awk -v target="$card" '
+    /^Card #[0-9]+/ { current = ""; next }
+    /^[[:space:]]*Name: / { line = $0; sub(/^[[:space:]]*Name: /, "", line); current = line; next }
+    current == target && /^[[:space:]]*Active Profile: / {
+      line = $0; sub(/^[[:space:]]*Active Profile: /, "", line); print "ACTIVE\t" line; next
+    }
+    current == target && /\(sinks: / {
+      line = $0; sub(/^[[:space:]]*/, "", line)
+      tmp = line; sub(/ \(sinks:.*/, "", tmp)
+      sp = index(tmp, " ")
+      head = (sp ? substr(tmp, 1, sp - 1) : tmp)
+      if (head ~ /:/ && head !~ /\(/) { pname = head; sub(/:$/, "", pname) }
+      else { pname = tmp; sub(/: .*/, "", pname) }
+      printf "PROFILE\t%s\t%s\n", pname, line
+      next
+    }
+  '
+}
+
+sink_line_by_name() { pactl_sinks | awk -F'\t' -v n="$1" '$2 == n {print; exit}'; }
+source_line_by_name() { pactl_sources | awk -F'\t' -v n="$1" '$2 == n {print; exit}'; }
+sink_index_by_name() { pactl_sinks | awk -F'\t' -v n="$1" '$2 == n {print $1; exit}'; }
+source_index_by_name() { pactl_sources | awk -F'\t' -v n="$1" '$2 == n {print $1; exit}'; }
+sink_desc_by_name() { pactl_sinks | awk -F'\t' -v n="$1" '$2 == n {print $3; exit}'; }
+sink_desc_by_index() { pactl_sinks | awk -F'\t' -v i="$1" '$1 == i {print $3; exit}'; }
+source_desc_by_name() { pactl_sources | awk -F'\t' -v n="$1" '$2 == n {print $3; exit}'; }
+source_desc_by_index() { pactl_sources | awk -F'\t' -v i="$1" '$1 == i {print $3; exit}'; }
+sink_field_by_index() { pactl_sinks | awk -F'\t' -v i="$1" -v f="$2" '$1 == i {print $f; exit}'; }
+source_field_by_index() { pactl_sources | awk -F'\t' -v i="$1" -v f="$2" '$1 == i {print $f; exit}'; }
+
+source_monitor_for_sink() {
+  local sink=$1
+  [[ -z $sink ]] && return 0
+  pactl_sources | awk -F'\t' -v s="$sink" '$8 == s {print $2; exit}'
+}
+
+card_active_profile() { card_profiles "$1" | awk -F'\t' '$1 == "ACTIVE" {print $2; exit}'; }
+
+pick_profile() {
+  local profs=$1 regex=$2 ignore_avail=${3:-0}
+  local out
+  out=$(printf '%s\n' "$profs" | awk -F'\t' -v re="$regex" '
+    $1 == "PROFILE" && $3 ~ re && $3 ~ /available: yes/ { print $2; exit }')
+  if [[ -z $out && $ignore_avail == 1 ]]; then
+    out=$(printf '%s\n' "$profs" | awk -F'\t' -v re="$regex" '$1 == "PROFILE" && $3 ~ re { print $2; exit }')
+  fi
+  printf '%s' "$out"
+}
+
+# ---------------------------------------------------------------------------
+# ALSA (amixer)
+# ---------------------------------------------------------------------------
+alsa_cards() {
+  awk '/^[[:space:]]*[0-9]+ \[/ {
+         id = $1; n = $2; gsub(/[\[\]]/, "", n); d = $4
+         printf "%s\t%s\n", id, (d != "" ? d : n)
+       }' /proc/asound/cards 2>/dev/null
+}
+
+alsa_spec() { if [[ -n ${2:-} ]]; then printf '%s,%s' "$1" "$2"; else printf '%s' "$1"; fi; }
+
+alsa_has_control() {
+  LC_ALL=C amixer -c "$1" scontrols 2>/dev/null | grep -Fq "Simple mixer control '$2'"
+}
+
+# Saída: "switch|volume" (ex.: "on|100"). O separador | não é whitespace,
+# então campos vazios não são colapsados pelo read.
+alsa_control_parts() {
+  local card=$1 ctl=$2 idx=${3:-}
+  LC_ALL=C amixer -c "$card" sget "$(alsa_spec "$ctl" "$idx")" 2>/dev/null | awk '
+    BEGIN { q = sprintf("%c", 39) }
+    /Mono:|Front Left:/ {
+      line = $0
+      if (line ~ /\[off\]/) sw = "off"
+      else if (line ~ /\[on\]/) sw = "on"
+      if (match(line, /\[[0-9]+%\]/)) vol = substr(line, RSTART + 1, RLENGTH - 3)
+    }
+    /Item0:/ {
+      line = $0
+      sub(/^[[:space:]]*Item0: /, "", line)
+      gsub(q, "", line)
+      item = line
+    }
+    END {
+      if (sw == "" && vol == "" && item != "") sw = item
+      printf "%s|%s\n", sw, vol
+    }
+  '
+}
+
+alsa_control_value() {
+  local sw vol
+  IFS='|' read -r sw vol <<< "$(alsa_control_parts "$1" "$2" "${3:-}")"
+  if [[ -n $sw && -n $vol ]]; then printf '%s · %s%%' "$sw" "$vol"
+  elif [[ -n $sw ]]; then printf '%s' "$sw"
+  elif [[ -n $vol ]]; then printf '%s%%' "$vol"
+  else printf '?'; fi
+}
+
+alsa_control_volume() { alsa_control_parts "$1" "$2" "${3:-}" | cut -d'|' -f2; }
+
+alsa_set_switch() {
+  LC_ALL=C amixer -c "$1" sset "$2" "$3" >/dev/null 2>&1
+}
+
+alsa_set_volume() {
+  LC_ALL=C amixer -c "$1" sset "$(alsa_spec "$2" "${4:-}")" "$3%" >/dev/null 2>&1
+}
+
+# Estado de um jack CARD: on / off / vazio
+alsa_jack_state() {
+  LC_ALL=C amixer -c "$1" contents 2>/dev/null | grep -A2 -F "name='$2'" |
+    awk -F= '/^[[:space:]]*: values=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}'
+}
+
+headphone_jack_present() {
+  local id name
+  while IFS=$'\t' read -r id name; do
+    [[ -n $id ]] || continue
+    [[ $(alsa_jack_state "$id" "Headphone Jack") == on ]] && return 0
+  done < <(alsa_cards)
+  return 1
+}
+
+headset_mic_jack_present() {
+  local id name
+  while IFS=$'\t' read -r id name; do
+    [[ -n $id ]] || continue
+    [[ $(alsa_jack_state "$id" "Headset Mic Jack") == on ]] && return 0
+  done < <(alsa_cards)
+  return 1
+}
+
+alsa_mixer_controls() {
+  LC_ALL=C amixer -c "$1" scontrols 2>/dev/null |
+    sed -n "s/^Simple mixer control '\(.*\)',\([0-9][0-9]*\)$/\1,\2/p"
+}
+
+alsa_capabilities() {
+  local card=$1 ctl=$2 idx=${3:-}
+  LC_ALL=C amixer -c "$card" sget "$(alsa_spec "$ctl" "$idx")" 2>/dev/null |
+    awk '/Capabilities:/ {sub(/^[[:space:]]*Capabilities: /, ""); print}'
+}
+
+alsa_enum_items() {
+  local card=$1 ctl=$2 idx=${3:-}
+  LC_ALL=C amixer -c "$card" sget "$(alsa_spec "$ctl" "$idx")" 2>/dev/null |
+    sed -n 's/^[[:space:]]*Items: //p' | grep -o "'[^']*'" | tr -d "'"
+}
+
+# ---------------------------------------------------------------------------
+# captura e teste de áudio
+# ---------------------------------------------------------------------------
+capture_source() {
+  local name=$1 secs=$2 out=$3
+  # Ordem proposital: pw-record costuma funcionar melhor no PipeWire;
+  # parec e arecord ficam como fallback para PulseAudio/ALSA.
+  if has pw-record; then
+    rm -f -- "$out"
+    timeout "$secs" pw-record --target "$name" --format s16 --rate 48000 --channels 1 "$out" 2>/dev/null
+    [[ -s $out ]] && return 0
+  fi
+  if has parec; then
+    rm -f -- "$out"
+    timeout "$secs" parec -r --device="$name" --format=s16le --rate=48000 --channels=1 --raw >"$out" 2>/dev/null
+    [[ -s $out ]] && return 0
+  fi
+  if has arecord; then
+    rm -f -- "$out"
+    timeout "$secs" arecord -q -f S16_LE -r 48000 -c 1 "$out" 2>/dev/null
+    [[ -s $out ]] && return 0
+  fi
+  return 1
+}
+
+analyze_raw() {
+  local file=$1
+  od -An -v -t d2 "$file" 2>/dev/null | awk '
+    { for (i = 1; i <= NF; i++) { v = $i + 0; if (v < 0) v = -v; if (v > peak) peak = v; sum += v * v; n++ } }
+    END {
+      if (n == 0) { print "0 0 -99"; exit }
+      rms = sqrt(sum / n)
+      if (rms < 1) db = -99; else db = 20 * log(rms / 32768) / log(10)
+      printf "%.1f %.1f %.1f\n", peak / 32768 * 100, rms / 32768 * 100, db
+    }'
+}
+
+test_source_ui() {
+  local name=$1 desc=$2
+  local f; f=$(work_path capture.raw)
+  rm -f -- "$f"
+  if ! has parec && ! has pw-record && ! has arecord; then
+    ui_err "Nenhum gravador disponível (instale parec/pw-record/arecord)."
+    return 1
+  fi
+  local mute vol
+  mute=$(pactl_sources | awk -F'\t' -v n="$name" '$2 == n {print $4; exit}')
+  vol=$(pactl_sources | awk -F'\t' -v n="$name" '$2 == n {print $5; exit}')
+  if ((USE_GUM)); then
+    export -f has capture_source
+    gum spin --spinner dot --title "🎙️  Gravando 2s de $(short_desc "$desc" 36)…" -- \
+      bash -c 'capture_source "$1" 2 "$2"' _ "$name" "$f"
+  else
+    printf 'Gravando 2s de %s…\n' "$desc"
+    capture_source "$name" 2 "$f"
+  fi
+  if [[ ! -s $f ]]; then
+    ui_err "Não consegui capturar áudio dessa fonte."
+    return 1
+  fi
+  local peak rms db
+  read -r peak rms db < <(analyze_raw "$f")
+  ui_kv "Pico" "${peak}%"
+  ui_kv "RMS" "${rms}%"
+  ui_kv "Nível" "${db} dBFS"
+  if [[ $mute == yes ]]; then
+    ui_warn "A fonte está MUDADA; o nível acima é residual. Desmute para testar de verdade."
+  elif [[ ${vol:-100} == 0 ]]; then
+    ui_warn "O volume da fonte está em 0%; aumente para capturar áudio."
+  elif awk -v d="$db" 'BEGIN { exit !(d <= -50) }'; then
+    ui_warn "Silêncio/quase nada captado. Verifique mute, volume, porta do microfone ou se o áudio está tocando."
+  elif awk -v d="$db" 'BEGIN { exit !(d <= -35) }'; then
+    ui_warn "Sinal fraco, mas existe. Aproxime-se do microfone ou aumente o ganho."
+  else
+    ui_ok "Sinal captado com sucesso."
+  fi
+}
+
+play_tone() {
+  local sink_name=$1
+  local wav; wav=$(work_path tone.wav)
+  if has ffmpeg; then
+    ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=660:duration=0.6" \
+      -af "volume=0.20" "$wav" >/dev/null 2>&1 || return 1
+  elif has sox; then
+    sox -n -r 48000 -c 2 "$wav" synth 0.6 sine 660 vol 0.2 >/dev/null 2>&1 || return 1
+  elif has speaker-test; then
+    speaker-test -t sine -f 660 -l 1 >/dev/null 2>&1
+    return $?
+  else
+    return 1
+  fi
+  if has pw-play; then
+    pw-play --target "$sink_name" "$wav" >/dev/null 2>&1
+  elif has paplay; then
+    paplay --device="$sink_name" "$wav" >/dev/null 2>&1
+  elif has aplay; then
+    aplay -q "$wav" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# diagnóstico
+# ---------------------------------------------------------------------------
+diag_section() {
+  if ((USE_GUM)); then gum style --bold --foreground 212 "  ▸ $*"; else printf '\n== %s ==\n' "$*"; fi
+}
+
+diag_line() {
+  local kind=$1
+  shift
+  local icon color
+  case $kind in
+    ok) icon="✔" color=82 ;;
+    warn) icon="⚠" color=214; DIAG_ISSUES=$((DIAG_ISSUES + 1)) ;;
+    bad) icon="✖" color=196; DIAG_ISSUES=$((DIAG_ISSUES + 1)) ;;
+    info) icon="ℹ" color=117 ;;
+    *) icon="·" color=244 ;;
+  esac
+  if ((USE_GUM)); then
+    gum style --foreground "$color" "  $icon  $*"
+  else
+    printf '%s %s\n' "$icon" "$*"
+  fi
+}
+
+run_diagnosis() {
+  DIAG_ISSUES=0
+  if ! pactl info >/dev/null 2>&1; then
+    diag_line bad "Servidor de áudio inacessível (pactl info falhou)."
+    return 1
+  fi
+  local server pw=""
+  server=$(server_label)
+  is_pipewire && pw=" · PipeWire"
+  diag_section "Servidor"
+  diag_line ok "Conectado: ${server:-desconhecido}${pw}"
+
+  local ds dsrc
+  ds=$(get_default_sink)
+  dsrc=$(get_default_source)
+
+  diag_section "Saída (o que você ouve)"
+  local sline idx name desc mute vol state port pavail card
+  if [[ -z $ds ]]; then
+    diag_line bad "Nenhuma saída padrão definida."
+  elif sline=$(sink_line_by_name "$ds") && [[ -n $sline ]]; then
+    IFS=$'\t' read -r idx name desc mute vol state port pavail card <<<"$sline"
+    if [[ $mute == yes ]]; then
+      diag_line bad "Saída padrão MUDADA: $desc"
+    else
+      diag_line ok "Saída padrão: $desc (${vol}%)"
+    fi
+    [[ $vol == 0 ]] && diag_line bad "Volume da saída padrão está em 0%."
+    [[ $pavail == no ]] && diag_line bad "Porta ativa '$port' indisponível (nada conectado nela?)."
+    case $name in
+      *HDMI* | *hdmi*) diag_line warn "A saída padrão é HDMI/DisplayPort; sem TV/monitor conectado não há som." ;;
+    esac
+  else
+    diag_line bad "A saída padrão '$ds' não existe mais."
+  fi
+
+  diag_section "Reprodução (apps, navegador, YouTube)"
+  local streams sidx sapp smedia sbin ssink smute scork svol
+  local sinkdesc spavail default_idx="" browser_count=0
+  [[ -n $ds ]] && default_idx=$(sink_index_by_name "$ds")
+  streams=$(pactl_sink_inputs)
+  if [[ -z $streams ]]; then
+    diag_line info "Nenhum app tocando áudio agora."
+  else
+    while IFS=$'\t' read -r sidx sapp smedia sbin ssink smute scork svol; do
+      sinkdesc=$(sink_desc_by_index "$ssink")
+      spavail=$(sink_field_by_index "$ssink" 8)
+      local extra=""
+      [[ $smute == yes ]] && extra+=" · 🔇 MUDADO"
+      [[ $scork == yes ]] && extra+=" · ⏸ pausado"
+      [[ -n $default_idx && $ssink != "$default_idx" ]] && extra+=" · → outra saída"
+      diag_line info "Stream: ${sapp:-?} → ${sinkdesc:-sink $ssink} (${svol}%)${extra}"
+      if is_browser "$sapp $sbin"; then
+        browser_count=$((browser_count + 1))
+        diag_line info "  ↳ stream de navegador detectado (YouTube, jogo HTML, etc.)."
+      fi
+      [[ $smute == yes ]] && diag_line warn "O stream de '${sapp:-?}' está mudado; o app pode parecer sem som."
+      [[ -n $default_idx && $ssink != "$default_idx" ]] && diag_line warn "'${sapp:-?}' está tocando em outra saída, não na padrão."
+      [[ $spavail == no ]] && diag_line bad "O stream de '${sapp:-?}' está numa saída com porta indisponível."
+    done <<<"$streams"
+    ((browser_count > 0)) && diag_line ok "Áudio de navegador detectado."
+  fi
+
+  diag_section "Entrada (microfone / áudio do sistema)"
+  local srline sidx_s sname sdesc smute svol_s sstate sport smonitor
+  if [[ -z $dsrc ]]; then
+    diag_line bad "Nenhuma fonte padrão definida."
+  elif srline=$(source_line_by_name "$dsrc") && [[ -n $srline ]]; then
+    IFS=$'\t' read -r sidx_s sname sdesc smute svol_s sstate sport smonitor _ <<<"$srline"
+    if [[ $smute == yes ]]; then
+      diag_line warn "Fonte padrão MUDADA: $sdesc (o microfone não vai gravar)."
+    else
+      diag_line ok "Fonte padrão: $sdesc (${svol_s}%)"
+    fi
+    [[ $svol_s == 0 ]] && diag_line warn "Volume da fonte padrão está em 0%."
+    [[ $smonitor != "n/a" ]] && diag_line info "A fonte padrão é um monitor: captura o áudio do sistema, não o microfone."
+  else
+    diag_line bad "A fonte padrão '$dsrc' não existe mais."
+  fi
+
+  diag_section "Hardware, jack e switches ALSA"
+  local hp_txt="desconectado" hs_txt="desconectado"
+  headphone_jack_present && hp_txt="conectado"
+  headset_mic_jack_present && hs_txt="conectado"
+  diag_line info "Jack de fone: $hp_txt · jack de mic de headset: $hs_txt"
+  local card_id card_name found_card=0
+  while IFS=$'\t' read -r card_id card_name; do
+    [[ -n $card_id ]] || continue
+    alsa_has_control "$card_id" "Speaker" || alsa_has_control "$card_id" "Headphone" || continue
+    found_card=1
+    local spk="" hpn="" dac="" hmix=""
+    alsa_has_control "$card_id" "Speaker" && spk=$(alsa_control_value "$card_id" "Speaker")
+    alsa_has_control "$card_id" "Headphone" && hpn=$(alsa_control_value "$card_id" "Headphone")
+    alsa_has_control "$card_id" "DAC" && dac=$(alsa_control_value "$card_id" "DAC")
+    alsa_has_control "$card_id" "Headphone Mixer" && hmix=$(alsa_control_value "$card_id" "Headphone Mixer")
+    diag_line info "Card $card_id (${card_name}): Speaker=${spk:-n/a} · Headphone=${hpn:-n/a}"
+    if alsa_has_control "$card_id" "Headphone Mixer"; then
+      diag_line info "Este codec compartilha o amplificador entre fone e alto-falante; se o som sumir após remover o fone, use 'Forçar modo alto-falante' ou o reparo."
+    fi
+    if headphone_jack_present; then
+      [[ $hpn == on* ]] || diag_line warn "Fone conectado, mas 'Headphone Switch' não está ligado."
+      [[ $spk == on* ]] && diag_line info "'Speaker Switch' também está ligado (alguns codecs fazem isso normalmente)."
+    else
+      [[ $spk == on* ]] || diag_line bad "Sem fone, mas 'Speaker Switch' está desligado → alto-falantes mudos."
+      [[ $hpn == on* ]] && diag_line bad "Sem fone, mas 'Headphone Switch' está ligado → o som pode ir para o jack vazio."
+    fi
+    if [[ -n $dac ]]; then
+      [[ $dac == off* ]] && diag_line bad "DAC desligado."
+      [[ $(pct_number "$dac") == 0 ]] && diag_line bad "DAC em 0% (sem sinal para o amplificador)."
+    fi
+    if [[ -n $hmix ]]; then
+      local hmnum
+      hmnum=$(pct_number "$hmix")
+      [[ -n $hmnum ]] && ((hmnum < 10)) && diag_line warn "Amplificador compartilhado ('Headphone Mixer') muito baixo (${hmix})."
+    fi
+    if [[ ${smonitor:-n/a} == "n/a" ]]; then
+      if headset_mic_jack_present; then
+        if alsa_has_control "$card_id" "Headset Mic" && [[ $(alsa_control_value "$card_id" "Headset Mic") != on* ]]; then
+          diag_line warn "'Headset Mic Switch' desligado com headset conectado."
+        fi
+      else
+        if alsa_has_control "$card_id" "Internal Mic" && [[ $(alsa_control_value "$card_id" "Internal Mic") != on* ]]; then
+          diag_line warn "'Internal Mic Switch' desligado (microfone interno não captura)."
+        fi
+      fi
+      if alsa_has_control "$card_id" "ADC" && [[ $(alsa_control_volume "$card_id" "ADC") == 0 ]]; then
+        diag_line warn "Volume de captura 'ADC' em 0%."
+      fi
+    fi
+  done < <(alsa_cards)
+  ((found_card == 0)) && diag_line info "Nenhum controle ALSA de Speaker/Headphone encontrado."
+
+  diag_section "Perfis das placas"
+  local cname cdesc cactive calsa profs
+  while IFS=$'\t' read -r cname cdesc cactive calsa; do
+    [[ -n $cname ]] || continue
+    profs=$(card_profiles "$cname")
+    printf '%s\n' "$profs" | grep -qE 'PROFILE.*(Speaker|Headphones)' || continue
+    diag_line info "${cdesc:-$cname}: perfil ativo = ${cactive:-?}"
+    if headphone_jack_present; then
+      if [[ $cactive != *Headphones* && $cactive != *Headset* ]]; then
+        diag_line warn "Fone conectado, mas o perfil ativo não tem Headphones/Headset."
+      fi
+    else
+      [[ $cactive == *Speaker* ]] || diag_line warn "Sem fone, mas o perfil ativo não tem Speaker (pode ficar mudo)."
+    fi
+  done < <(pactl_cards)
+
+  diag_section "Serviços"
+  if has systemctl; then
+    local unit
+    for unit in pipewire pipewire-pulse wireplumber; do
+      if systemctl --user cat "$unit" >/dev/null 2>&1; then
+        if systemctl --user is-active --quiet "$unit"; then diag_line ok "$unit ativo"; else diag_line bad "$unit não está ativo"; fi
+      fi
+    done
+  else
+    diag_line info "systemctl não disponível; não foi possível checar serviços."
+  fi
+
+  diag_section "Resumo"
+  if ((DIAG_ISSUES == 0)); then
+    diag_line ok "Nenhum problema óbvio encontrado."
+  else
+    diag_line warn "$DIAG_ISSUES alerta(s). Use o reparo automático ou os menus para ajustar."
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# reparos
+# ---------------------------------------------------------------------------
+log_fix() {
+  if ((USE_GUM)); then gum style --foreground 82 "  ✔ $*"; else printf '✔ %s\n' "$*"; fi
+}
+
+log_warn() {
+  if ((USE_GUM)); then gum style --foreground 214 "  ⚠ $*"; else printf '⚠ %s\n' "$*"; fi
+}
+
+fix_default_sink() {
+  local ds line avail="unknown"
+  ds=$(get_default_sink)
+  if [[ -n $ds ]]; then
+    line=$(sink_line_by_name "$ds")
+    [[ -n $line ]] && avail=$(cut -f8 <<<"$line")
+    [[ -n $line && $avail != no ]] && return 0
+  fi
+  local best="" idx name desc mute vol state port pavail card
+  while IFS=$'\t' read -r idx name desc mute vol state port pavail card; do
+    [[ $pavail == no ]] && continue
+    case $name in *HDMI* | *hdmi*) continue ;; esac
+    best=$name
+    break
+  done < <(pactl_sinks)
+  if [[ -z $best ]]; then
+    while IFS=$'\t' read -r idx name desc mute vol state port pavail card; do
+      [[ $pavail == no ]] && continue
+      best=$name
+      break
+    done < <(pactl_sinks)
+  fi
+  if [[ -n $best ]]; then
+    pactl set-default-sink "$best"
+    log_fix "Saída padrão → $(sink_desc_by_name "$best")"
+  else
+    log_warn "Não encontrei nenhuma saída disponível."
+  fi
+}
+
+fix_card_profile() {
+  local hp=0 hs=0
+  headphone_jack_present && hp=1
+  headset_mic_jack_present && hs=1
+  local cname cdesc cactive calsa profs want
+  while IFS=$'\t' read -r cname cdesc cactive calsa; do
+    [[ -n $cname ]] || continue
+    profs=$(card_profiles "$cname")
+    printf '%s\n' "$profs" | grep -qE 'PROFILE.*(Speaker|Headphones)' || continue
+    want=""
+    if ((hp)); then
+      [[ $cactive == *Headphones* ]] && continue
+      ((hs)) && want=$(pick_profile "$profs" "Headphones.*Headset|Headset.*Headphones")
+      [[ -z $want ]] && want=$(pick_profile "$profs" "Headphones.*Mic|Mic.*Headphones")
+      [[ -z $want ]] && want=$(pick_profile "$profs" "Headphones" 1)
+    else
+      [[ $cactive == *Speaker* ]] && continue
+      want=$(pick_profile "$profs" "Speaker.*Mic|Mic.*Speaker")
+      [[ -z $want ]] && want=$(pick_profile "$profs" "Speaker" 1)
+    fi
+    if [[ -n $want ]]; then
+      if pactl set-card-profile "$cname" "$want" 2>/dev/null; then
+        log_fix "Perfil da placa → $want"
+        sleep 0.3
+      else
+        log_warn "Não consegui trocar o perfil para '$want'."
+      fi
+    fi
+  done < <(pactl_cards)
+}
+
+fix_alsa_switches() {
+  local id cname jack
+  while IFS=$'\t' read -r id cname; do
+    [[ -n $id ]] || continue
+    if ! alsa_has_control "$id" "Speaker" && ! alsa_has_control "$id" "Headphone"; then continue; fi
+    jack=$(alsa_jack_state "$id" "Headphone Jack")
+    if [[ $jack == on ]]; then
+      alsa_has_control "$id" "Speaker" && alsa_set_switch "$id" "Speaker" off
+      alsa_has_control "$id" "Headphone" && alsa_set_switch "$id" "Headphone" on
+      log_fix "ALSA card $id: modo fone (Speaker off / Headphone on)."
+    else
+      alsa_has_control "$id" "Speaker" && alsa_set_switch "$id" "Speaker" on
+      alsa_has_control "$id" "Headphone" && alsa_set_switch "$id" "Headphone" off
+      log_fix "ALSA card $id: modo alto-falante (Speaker on / Headphone off)."
+    fi
+    if alsa_has_control "$id" "DAC"; then
+      local dac
+      dac=$(alsa_control_volume "$id" "DAC")
+      if [[ $dac == 0 ]]; then alsa_set_volume "$id" "DAC" 80; log_fix "ALSA card $id: DAC elevado para 80%."; fi
+    fi
+    if alsa_has_control "$id" "Headphone Mixer"; then
+      local hm
+      hm=$(alsa_control_volume "$id" "Headphone Mixer")
+      if [[ $hm == 0 ]]; then alsa_set_volume "$id" "Headphone Mixer" 80; log_warn "ALSA card $id: amplificador em 0%; ajustado."; fi
+    fi
+  done < <(alsa_cards)
+}
+
+repair_outputs() {
+  fix_card_profile
+  fix_default_sink
+  local ds idx v
+  ds=$(get_default_sink)
+  idx=$(sink_index_by_name "$ds")
+  if [[ -n $idx ]]; then
+    if [[ $(sink_field_by_index "$idx" 4) == yes ]]; then
+      pactl set-sink-mute "$idx" 0
+      log_fix "Saída padrão desmutada."
+    fi
+    v=$(sink_field_by_index "$idx" 5)
+    if [[ ${v:-0} == 0 ]]; then
+      pactl set-sink-volume "$idx" 50%
+      log_fix "Volume da saída padrão elevado para 50%."
+    fi
+  fi
+  local defidx sf sidx sapp smedia sbin ssink smute scork svol
+  defidx=$(sink_index_by_name "$ds")
+  sf=$(pactl_sink_inputs)
+  if [[ -n $sf ]]; then
+    while IFS=$'\t' read -r sidx sapp smedia sbin ssink smute scork svol; do
+      if [[ -n $defidx && $ssink != "$defidx" ]]; then
+        pactl move-sink-input "$sidx" "$defidx" 2>/dev/null && log_fix "Stream '${sapp:-$sidx}' movido para a saída padrão."
+      fi
+      if [[ $smute == yes ]]; then
+        pactl set-sink-input-mute "$sidx" 0 2>/dev/null && log_fix "Stream '${sapp:-$sidx}' desmutado."
+      fi
+    done <<<"$sf"
+  fi
+  fix_alsa_switches
+  sleep 0.3
+  log_fix "Reparo de saída concluído."
+}
+
+repair_mic() {
+  local src line idx name desc mute vol state port monitor
+  src=$(get_default_source)
+  if [[ -z $src ]]; then
+    log_warn "Nenhuma fonte padrão definida."
+    return
+  fi
+  line=$(source_line_by_name "$src")
+  if [[ -z $line ]]; then
+    log_warn "A fonte padrão não existe mais."
+    return
+  fi
+  IFS=$'\t' read -r idx name desc mute vol state port monitor _ <<<"$line"
+  if [[ $mute == yes ]]; then
+    pactl set-source-mute "$idx" 0
+    log_fix "Fonte padrão desmutada: $desc"
+  fi
+  if [[ $vol == 0 ]]; then
+    pactl set-source-volume "$idx" 75%
+    log_fix "Volume da fonte padrão → 75%."
+  fi
+  if [[ $monitor == "n/a" ]]; then
+    local hp=0 hs=0
+    headphone_jack_present && hp=1
+    headset_mic_jack_present && hs=1
+    local id cname
+    while IFS=$'\t' read -r id cname; do
+      [[ -n $id ]] || continue
+      if ((hp && hs)); then
+        alsa_has_control "$id" "Headset Mic" && alsa_set_switch "$id" "Headset Mic" on
+      else
+        alsa_has_control "$id" "Internal Mic" && alsa_set_switch "$id" "Internal Mic" on
+      fi
+      if alsa_has_control "$id" "ADC"; then
+        [[ $(alsa_control_volume "$id" "ADC") == 0 ]] && { alsa_set_volume "$id" "ADC" 80; log_fix "ALSA card $id: captura ADC → 80%."; }
+      fi
+      if alsa_has_control "$id" "ADC PGA Gain"; then
+        [[ $(alsa_control_volume "$id" "ADC PGA Gain") == 0 ]] && { alsa_set_volume "$id" "ADC PGA Gain" 80; log_fix "ALSA card $id: ganho PGA → 80%."; }
+      fi
+    done < <(alsa_cards)
+  fi
+  sleep 0.2
+  log_fix "Microfone preparado."
+}
+
+# ---------------------------------------------------------------------------
+# menus
+# ---------------------------------------------------------------------------
+render_status() {
+  local ds dsrc line
+  local sdesc="nenhuma saída" sbadge="" mdesc="nenhum microfone" mbadge=""
+  ds=$(get_default_sink)
+  dsrc=$(get_default_source)
+  if [[ -n $ds ]] && line=$(sink_line_by_name "$ds") && [[ -n $line ]]; then
+    local idx name desc mute vol state port pavail card
+    IFS=$'\t' read -r idx name desc mute vol state port pavail card <<<"$line"
+    sdesc=$(short_desc "$desc" 38)
+    if [[ $mute == yes ]]; then
+      sbadge=$(gum style --foreground 196 --bold "MUDO")
+    elif [[ $vol == 0 ]]; then
+      sbadge=$(gum style --foreground 214 --bold "VOL 0%")
+    else
+      sbadge=$(gum style --foreground 82 "${vol}%")
+    fi
+  fi
+  if [[ -n $dsrc ]] && line=$(source_line_by_name "$dsrc") && [[ -n $line ]]; then
+    local sidx sname sdesc2 smute svol sstate sport smonitor spavail
+    IFS=$'\t' read -r sidx sname sdesc2 smute svol sstate sport smonitor spavail <<<"$line"
+    if [[ $smonitor != "n/a" ]]; then
+      mdesc="$(gum style --foreground 117 "📡") $(trunc "$sdesc2" 36)"
+    else
+      mdesc=$(trunc "$sdesc2" 38)
+    fi
+    if [[ $smute == yes ]]; then
+      mbadge=$(gum style --foreground 196 --bold "MUDO")
+    else
+      mbadge=$(gum style --foreground 82 "${svol}%")
+    fi
+  fi
+  local jack_txt
+  if headphone_jack_present; then
+    jack_txt=$(gum style --foreground 82 "fone conectado")
+  else
+    jack_txt=$(gum style --foreground 244 "fone desconectado")
+  fi
+  local scount=0 bcount=0
+  local streams
+  streams=$(pactl_sink_inputs)
+  if [[ -n $streams ]]; then
+    local sidx2 sapp smedia sbin ssink smute2 scork svol2
+    while IFS=$'\t' read -r sidx2 sapp smedia sbin ssink smute2 scork svol2; do
+      scount=$((scount + 1))
+      is_browser "$sapp $sbin" && bcount=$((bcount + 1))
+    done <<<"$streams"
+  fi
+  local streams_txt="${scount} stream(s)"
+  ((bcount > 0)) && streams_txt+=" · navegador: $bcount"
+  printf '  %s  %s  %s\n' "$(gum style --bold --foreground 117 '🎧 SAÍDA')" "$sdesc" "$sbadge"
+  printf '  %s  %s  %s\n' "$(gum style --bold --foreground 117 '🎙️ MIC  ')" "$mdesc" "$mbadge"
+  printf '  %s  %s   %s  %s\n' "$(gum style --bold --foreground 117 '🔌 JACK ')" "$jack_txt" \
+    "$(gum style --bold --foreground 117 '🌐 STREAMS')" "$streams_txt"
+}
+
+menu_main() {
+  while :; do
+    clear_screen
+    ui_title_box "seletor de som do sistema · v$APP_VERSION"
+    render_status
+    echo
+    local choice
+    choice=$(ui_choose "O que você quer ajustar?" \
+      "🎧  Saídas  ·  alto-falantes, fone, HDMI" \
+      "🎙️  Entradas  ·  microfone, áudio do sistema, ativar/desativar" \
+      "🌐  Streams e apps  ·  detectar YouTube/navegador, mover, mutar" \
+      "🩺  Diagnóstico e reparo  ·  por que está mudo?" \
+      "🎛️  Placa de som e mixer ALSA  ·  perfis, portas, switches" \
+      "📊  Painel completo  ·  relatório técnico" \
+      "🔄  Reiniciar serviços de áudio" \
+      "🚪  Sair") || return 0
+    case $choice in
+      *"Saídas"*) menu_sinks ;;
+      *"Entradas"*) menu_sources ;;
+      *"Streams e apps"*) menu_system_audio ;;
+      *"Diagnóstico"*) menu_diagnose ;;
+      *"Placa de som"*) menu_cards ;;
+      *"Painel completo"*) full_panel ;;
+      *"Reiniciar"*) menu_restart ;;
+      *"Sair"*) return 0 ;;
+    esac
+  done
+}
+
+menu_sinks() {
+  local sel
+  while :; do
+    sub_header "Saídas de áudio" "Escolha onde o som vai tocar (alto-falante, fone, HDMI, USB…)"
+    local ds idx name desc mute vol state port pavail card
+    local -a items=() ordered=()
+    local it
+    ds=$(get_default_sink)
+    while IFS=$'\t' read -r idx name desc mute vol state port pavail card; do
+      local mark="" badge=""
+      [[ $name == "$ds" ]] && mark=" · PADRÃO"
+      [[ $mute == yes ]] && badge+=" · 🔇 MUDO"
+      [[ $vol == 0 ]] && badge+=" · VOL 0%"
+      [[ $pavail == no ]] && badge+=" · porta indisponível"
+      items+=("$name"$'\t'"🎧 $(short_desc "$desc" 36) · ${vol}%${badge}${mark}")
+    done < <(pactl_sinks)
+    if ((${#items[@]} == 0)); then
+      ui_err "Nenhuma saída encontrada."
+      pause
+      return 0
+    fi
+    for it in "${items[@]}"; do [[ ${it%%$'\t'*} == "$ds" ]] && ordered+=("$it"); done
+    for it in "${items[@]}"; do [[ ${it%%$'\t'*} == "$ds" ]] || ordered+=("$it"); done
+    sel=$(pick_one "Escolha a saída:" "${ordered[@]}") || return 0
+    menu_sink_actions "$sel"
+  done
+}
+
+menu_sink_actions() {
+  local sink_name=$1
+  while :; do
+    clear_screen
+    local line idx name desc mute vol state port pavail card
+    line=$(sink_line_by_name "$sink_name")
+    if [[ -z $line ]]; then
+      ui_err "Essa saída não existe mais."
+      pause
+      return 0
+    fi
+    IFS=$'\t' read -r idx name desc mute vol state port pavail card <<<"$line"
+    ui_section "🎧  $(short_desc "$desc" 60)"
+    ui_kv "Volume" "${vol}%  ·  estado: $state"
+    ui_kv "Mudo" "$mute"
+    ui_kv "Porta ativa" "$port  (disponível: $pavail)"
+    [[ -n $card ]] && ui_kv "Placa" "$card"
+    echo
+    local choice
+    choice=$(ui_choose "O que fazer com esta saída?" \
+      "⭐  Tornar esta a saída padrão" \
+      "🔇  Mutar / desmutar" \
+      "🔊  Ajustar volume" \
+      "🔔  Testar som" \
+      "➡️   Mover todos os streams para cá" \
+      "🎛️  Perfil / mixer da placa" \
+      "ℹ️   Detalhes" \
+      "↩  Voltar") || return 0
+    case $choice in
+      *"Tornar esta"*)
+        pactl set-default-sink "$sink_name"
+        ui_ok "Agora a saída padrão é: $desc"
+        pause
+        ;;
+      *"Mutar"*)
+        local newmute=1
+        [[ $mute == yes ]] && newmute=0
+        pactl set-sink-mute "$idx" "$newmute"
+        [[ $newmute == 1 ]] && ui_warn "Saída mudada." || ui_ok "Saída desmutada."
+        pause
+        ;;
+      *"Ajustar volume"*)
+        adjust_volume sink "$idx" "$vol" "$mute" "$desc"
+        ;;
+      *"Testar som"*)
+        if play_tone "$sink_name"; then ui_ok "Tom reproduzido em: $desc"; else ui_err "Não consegui reproduzir o tom (instale ffmpeg/sox e pw-play/paplay)."; fi
+        pause
+        ;;
+      *"Mover todos"*)
+        if ! ui_confirm "Mover todos os streams ativos para '$desc'?"; then continue; fi
+        local moved=0 sidx sapp smedia sbin ssink smute scork svol
+        while IFS=$'\t' read -r sidx sapp smedia sbin ssink smute scork svol; do
+          pactl move-sink-input "$sidx" "$idx" 2>/dev/null && moved=$((moved + 1))
+        done < <(pactl_sink_inputs)
+        if ((moved > 0)); then ui_ok "$moved stream(s) movido(s)."; else ui_info "Nenhum stream ativo para mover."; fi
+        pause
+        ;;
+      *"Perfil / mixer"*)
+        menu_cards "$card"
+        ;;
+      *"Detalhes"*)
+        clear_screen
+        ui_section "Detalhes da saída"
+        ui_kv "Nome" "$name"
+        ui_kv "ID" "$idx"
+        ui_kv "Descrição" "$desc"
+        ui_kv "Estado" "$state"
+        ui_kv "Mudo" "$mute"
+        ui_kv "Volume" "${vol}%"
+        ui_kv "Porta" "$port  (disponível: $pavail)"
+        ui_kv "Monitor" "$(source_monitor_for_sink "$name")"
+        pause
+        ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+menu_sources() {
+  local sel
+  while :; do
+    sub_header "Entradas de áudio" "Microfone, headset, USB e áudio do sistema (monitor)"
+    local ds idx name desc mute vol state port monitor pavail
+    local -a items=() ordered=()
+    local it
+    ds=$(get_default_source)
+    while IFS=$'\t' read -r idx name desc mute vol state port monitor pavail; do
+      local icon="🎙️" mark="" badge=""
+      [[ $monitor != "n/a" ]] && icon="📡"
+      [[ $name == "$ds" ]] && mark=" · PADRÃO"
+      [[ $mute == yes ]] && badge+=" · 🔇 MUDO"
+      [[ $vol == 0 ]] && badge+=" · VOL 0%"
+      [[ $pavail == no ]] && badge+=" · porta indisponível"
+      items+=("$name"$'\t'"$icon $(short_desc "$desc" 36) · ${vol}%${badge}${mark}")
+    done < <(pactl_sources)
+    if ((${#items[@]} == 0)); then
+      ui_err "Nenhuma fonte encontrada."
+      pause
+      return 0
+    fi
+    for it in "${items[@]}"; do [[ ${it%%$'\t'*} == "$ds" ]] && ordered+=("$it"); done
+    for it in "${items[@]}"; do [[ ${it%%$'\t'*} == "$ds" ]] || ordered+=("$it"); done
+    sel=$(pick_one "Escolha a fonte:" "${ordered[@]}") || return 0
+    menu_source_actions "$sel"
+  done
+}
+
+menu_source_actions() {
+  local source_name=$1
+  while :; do
+    clear_screen
+    local line idx name desc mute vol state port monitor pavail
+    line=$(source_line_by_name "$source_name")
+    if [[ -z $line ]]; then
+      ui_err "Essa fonte não existe mais."
+      pause
+      return 0
+    fi
+    IFS=$'\t' read -r idx name desc mute vol state port monitor pavail <<<"$line"
+    local icon="🎙️"
+    [[ $monitor != "n/a" ]] && icon="📡"
+    ui_section "$icon  $(short_desc "$desc" 60)"
+    ui_kv "Volume" "${vol}%  ·  estado: $state"
+    ui_kv "Mudo" "$mute"
+    ui_kv "Porta ativa" "$port  (disponível: $pavail)"
+    [[ $monitor != "n/a" ]] && ui_kv "Monitor de" "$monitor"
+    echo
+    local choice
+    choice=$(ui_choose "O que fazer com esta fonte?" \
+      "⭐  Tornar esta a fonte padrão" \
+      "🔇  Mutar / desmutar  (microfone grava ou não)" \
+      "🔊  Ajustar volume" \
+      "🎙️  Testar captura por 2s" \
+      "⏸️  Suspender (desativar) esta fonte" \
+      "▶️  Retomar esta fonte" \
+      "ℹ️   Detalhes" \
+      "↩  Voltar") || return 0
+    case $choice in
+      *"Tornar esta"*)
+        pactl set-default-source "$source_name"
+        ui_ok "Agora a fonte padrão é: $desc"
+        pause
+        ;;
+      *"Mutar"*)
+        local newmute=1
+        [[ $mute == yes ]] && newmute=0
+        pactl set-source-mute "$idx" "$newmute"
+        if [[ $newmute == 1 ]]; then ui_warn "Fonte mudada: apps não gravarão áudio dela."; else ui_ok "Fonte desmutada."; fi
+        pause
+        ;;
+      *"Ajustar volume"*)
+        adjust_volume source "$idx" "$vol" "$mute" "$desc"
+        ;;
+      *"Testar captura"*)
+        test_source_ui "$source_name" "$desc"
+        pause
+        ;;
+      *"Suspender"*)
+        pactl suspend-source "$idx" 1
+        ui_ok "Fonte suspensa."
+        pause
+        ;;
+      *"Retomar"*)
+        pactl suspend-source "$idx" 0
+        ui_ok "Fonte retomada."
+        pause
+        ;;
+      *"Detalhes"*)
+        clear_screen
+        ui_section "Detalhes da fonte"
+        ui_kv "Nome" "$name"
+        ui_kv "ID" "$idx"
+        ui_kv "Descrição" "$desc"
+        ui_kv "Estado" "$state"
+        ui_kv "Mudo" "$mute"
+        ui_kv "Volume" "${vol}%"
+        ui_kv "Porta" "$port  (disponível: $pavail)"
+        ui_kv "Monitor de" "$monitor"
+        pause
+        ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+adjust_volume() {
+  local kind=$1 id=$2 current=$3 mute=$4 label=$5
+  local choice
+  choice=$(ui_choose "Volume de $(trunc "$label" 40) (atual ${current}%):" \
+    "100%" "75%" "50%" "25%" "0% (mudo)" "✍️  Digitar valor") || return 0
+  local v
+  if [[ $choice == *"Digitar"* ]]; then
+    v=$(ui_input "Volume em % (0 a 150)")
+  else
+    v=${choice%%%*}
+  fi
+  [[ $v =~ ^[0-9]+$ ]] || { ui_err "Valor inválido."; pause; return; }
+  ((v > 150)) && v=150
+  case $kind in
+    sink) pactl set-sink-volume "$id" "${v}%" ;;
+    source) pactl set-source-volume "$id" "${v}%" ;;
+    sink-input) pactl set-sink-input-volume "$id" "${v}%" ;;
+    source-output) pactl set-source-output-volume "$id" "${v}%" ;;
+  esac
+  if ((v > 0)) && [[ $mute == yes ]]; then
+    case $kind in
+      sink) pactl set-sink-mute "$id" 0 ;;
+      source) pactl set-source-mute "$id" 0 ;;
+      sink-input) pactl set-sink-input-mute "$id" 0 ;;
+      source-output) pactl set-source-output-mute "$id" 0 ;;
+    esac
+    ui_ok "Volume ${v}% e desmutado."
+  else
+    ui_ok "Volume ajustado para ${v}%."
+  fi
+  pause
+}
+
+menu_system_audio() {
+  while :; do
+    sub_header "Streams e áudio do sistema" "YouTube, jogos HTML, navegador e apps"
+    local choice
+    choice=$(ui_choose "Escolha:" \
+      "🔎  Ver o que está tocando agora" \
+      "📡  Capturar áudio do sistema (monitor)" \
+      "🎚️  Gerenciar streams de reprodução" \
+      "🎙️  Apps que estão gravando" \
+      "↩  Voltar") || return 0
+    case $choice in
+      *"Ver o que"*) show_active_streams ;;
+      *"Capturar"*) menu_monitor_sources ;;
+      *"Gerenciar"*) menu_sink_inputs ;;
+      *"Apps que"*) menu_source_outputs ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+show_active_streams() {
+  clear_screen
+  ui_section "🔎  Áudio tocando agora"
+  local ds
+  ds=$(get_default_sink)
+  ui_kv "Saída padrão" "$(sink_desc_by_name "$ds" 2>/dev/null)"
+  ui_kv "Monitor dela" "$(source_monitor_for_sink "$ds")"
+  echo
+  local streams
+  streams=$(pactl_sink_inputs)
+  if [[ -z $streams ]]; then
+    ui_info "Nenhum stream de reprodução ativo agora."
+  else
+    local sidx sapp smedia sbin ssink smute scork svol sinkdesc extra
+    while IFS=$'\t' read -r sidx sapp smedia sbin ssink smute scork svol; do
+      sinkdesc=$(sink_desc_by_index "$ssink")
+      extra=""
+      [[ $smute == yes ]] && extra+=" · 🔇 MUDO"
+      [[ $scork == yes ]] && extra+=" · ⏸ pausado"
+      local tag=""
+      is_browser "$sapp $sbin" && tag="  🌐 navegador"
+      printf '  %s %s%s\n' "$(gum style --foreground 212 "▸")" "$(gum style --bold "${sapp:-app $sidx}")" "$tag"
+      printf '      %s → %s · %s%%%s\n' "$(gum style --foreground 244 'media:')" "$(gum style --foreground 117 "${sinkdesc:-sink $ssink}")" "$svol" "$extra"
+    done <<<"$streams"
+    echo
+    ui_info "Se o YouTube está tocando, ele aparece como Firefox/Chromium (ou similar)."
+  fi
+  local recs
+  recs=$(pactl_source_outputs)
+  if [[ -n $recs ]]; then
+    echo
+    ui_section "🎙️  Gravando agora"
+    local ridx rapp rmedia rbin rsrc rmute rcork rvol
+    while IFS=$'\t' read -r ridx rapp rmedia rbin rsrc rmute rcork rvol; do
+      printf '  %s → %s · %s%%%s\n' "$(gum style --bold "${rapp:-app $ridx}")" "$(source_desc_by_index "$rsrc")" "$rvol" "$([[ $rmute == yes ]] && printf ' · 🔇 MUDO')"
+    done <<<"$recs"
+  fi
+  pause
+}
+
+menu_monitor_sources() {
+  local sel
+  while :; do
+    sub_header "Capturar áudio do sistema" "Escolha o monitor da saída onde o som está tocando"
+    local ds idx name desc mute vol state port monitor pavail
+    local -a items=() ordered=()
+    local it
+    ds=$(get_default_source)
+    while IFS=$'\t' read -r idx name desc mute vol state port monitor pavail; do
+      [[ $monitor != "n/a" ]] || continue
+      local mark="" badge=""
+      [[ $name == "$ds" ]] && mark=" · PADRÃO"
+      [[ $mute == yes ]] && badge+=" · 🔇 MUDO"
+      items+=("$name"$'\t'"📡 $(short_desc "$desc" 42) · ${vol}%${badge}${mark}")
+    done < <(pactl_sources)
+    if ((${#items[@]} == 0)); then
+      ui_err "Nenhum monitor encontrado. Sua configuração de áudio pode não expor monitores."
+      pause
+      return 0
+    fi
+    for it in "${items[@]}"; do [[ ${it%%$'\t'*} == "$ds" ]] && ordered+=("$it"); done
+    for it in "${items[@]}"; do [[ ${it%%$'\t'*} == "$ds" ]] || ordered+=("$it"); done
+    sel=$(pick_one "Escolha o monitor:" "${ordered[@]}") || return 0
+    menu_monitor_actions "$sel"
+  done
+}
+
+menu_monitor_actions() {
+  local mon=$1
+  while :; do
+    clear_screen
+    local line idx name desc mute vol state port monitor pavail
+    line=$(source_line_by_name "$mon")
+    [[ -z $line ]] && { ui_err "Monitor não existe mais."; pause; return; }
+    IFS=$'\t' read -r idx name desc mute vol state port monitor pavail <<<"$line"
+    ui_section "📡  $(short_desc "$desc" 60)"
+    ui_kv "Monitor de" "$monitor"
+    ui_kv "Volume" "${vol}%  ·  mudo: $mute"
+    local playing
+    playing=$(pactl_sink_inputs | awk -F'\t' -v s="$monitor" '$5 == s {c++} END {print c+0}')
+    ui_kv "Streams na saída" "$playing"
+    echo
+    local choice
+    choice=$(ui_choose "O que fazer com este monitor?" \
+      "⭐  Usar como fonte padrão (gravar áudio do sistema)" \
+      "🎚️  Testar nível por 2s" \
+      "🔇  Mutar / desmutar" \
+      "ℹ️   Detalhes" \
+      "↩  Voltar") || return 0
+    case $choice in
+      *"Usar como"*)
+        pactl set-default-source "$name"
+        [[ $mute == yes ]] && pactl set-source-mute "$idx" 0
+        ui_ok "Fonte padrão agora é o monitor de: $monitor"
+        ui_info "Tudo que tocar nessa saída poderá ser gravado (YouTube, jogos HTML, etc.)."
+        pause
+        ;;
+      *"Testar nível"*)
+        if ((playing == 0)); then ui_warn "Nada está tocando nessa saída; toque um vídeo/áudio antes do teste."; fi
+        test_source_ui "$name" "$desc"
+        pause
+        ;;
+      *"Mutar"*)
+        local newmute=1
+        [[ $mute == yes ]] && newmute=0
+        pactl set-source-mute "$idx" "$newmute"
+        pause
+        ;;
+      *"Detalhes"*)
+        clear_screen
+        ui_section "Detalhes do monitor"
+        ui_kv "Nome" "$name"
+        ui_kv "ID" "$idx"
+        ui_kv "Monitor de" "$monitor"
+        ui_kv "Estado" "$state"
+        ui_kv "Mudo" "$mute"
+        ui_kv "Volume" "${vol}%"
+        pause
+        ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+menu_sink_inputs() {
+  local sel
+  while :; do
+    sub_header "Streams de reprodução" "Apps e abas tocando áudio (YouTube aparece como navegador)"
+    local sidx sapp smedia sbin ssink smute scork svol
+    local -a items=()
+    while IFS=$'\t' read -r sidx sapp smedia sbin ssink smute scork svol; do
+      local icon="🎵" badge="" tag=""
+      is_browser "$sapp $sbin" && { icon="🌐"; tag=" · navegador"; }
+      [[ $smute == yes ]] && badge+=" · 🔇 MUDO"
+      [[ $scork == yes ]] && badge+=" · ⏸"
+      items+=("$sidx"$'\t'"$icon $(trunc "${sapp:-app $sidx}" 28) · $(trunc "$smedia" 22) → $(short_desc "$(sink_desc_by_index "$ssink")" 24) · ${svol}%${badge}${tag}")
+    done < <(pactl_sink_inputs)
+    if ((${#items[@]} == 0)); then
+      ui_info "Nenhum stream de reprodução ativo."
+      pause
+      return 0
+    fi
+    sel=$(pick_one "Escolha o stream:" "${items[@]}") || return 0
+    menu_sink_input_actions "$sel"
+  done
+}
+
+menu_sink_input_actions() {
+  local sid=$1
+  while :; do
+    clear_screen
+    local line app media bin sink mute cork vol
+    line=$(pactl_sink_inputs | awk -F'\t' -v i="$sid" '$1 == i {print; exit}')
+    [[ -z $line ]] && { ui_err "Esse stream terminou."; pause; return; }
+    IFS=$'\t' read -r _ app media bin sink mute cork vol <<<"$line"
+    ui_section "🎵  ${app:-stream $sid}"
+    ui_kv "Media" "$media"
+    ui_kv "Binário" "$bin"
+    ui_kv "Saída" "$(sink_desc_by_index "$sink")"
+    ui_kv "Volume" "${vol}%  ·  mudo: $mute  ·  pausado: $cork"
+    echo
+    local choice
+    choice=$(ui_choose "O que fazer com este stream?" \
+      "🔇  Mutar / desmutar" \
+      "🔊  Ajustar volume" \
+      "➡️   Mover para outra saída" \
+      "ℹ️   Detalhes" \
+      "↩  Voltar") || return 0
+    case $choice in
+      *"Mutar"*)
+        local newmute=1
+        [[ $mute == yes ]] && newmute=0
+        pactl set-sink-input-mute "$sid" "$newmute"
+        pause
+        ;;
+      *"Ajustar volume"*) adjust_volume sink-input "$sid" "$vol" "$mute" "${app:-stream $sid}" ;;
+      *"Mover"*)
+        local target tname tdesc
+        local -a targets=()
+        while IFS=$'\t' read -r tname tdesc; do
+          targets+=("$tname"$'\t'"🎧 $tdesc")
+        done < <(pactl_sinks | awk -F'\t' '{print $2 "\t" $3}')
+        target=$(pick_one "Mover '${app:-stream $sid}' para:" "${targets[@]}") || continue
+        local tidx
+        tidx=$(sink_index_by_name "$target")
+        pactl move-sink-input "$sid" "$tidx" && ui_ok "Stream movido para $(sink_desc_by_name "$target")."
+        pause
+        ;;
+      *"Detalhes"*)
+        clear_screen
+        ui_section "Detalhes do stream"
+        ui_kv "ID" "$sid"
+        ui_kv "App" "$app"
+        ui_kv "Media" "$media"
+        ui_kv "Binário" "$bin"
+        ui_kv "Saída" "$(sink_desc_by_index "$sink")"
+        ui_kv "Mudo" "$mute"
+        ui_kv "Pausado" "$cork"
+        ui_kv "Volume" "${vol}%"
+        pause
+        ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+menu_source_outputs() {
+  local sel
+  while :; do
+    sub_header "Apps gravando" "Quem está usando o microfone ou o monitor agora"
+    local ridx rapp rmedia rbin rsrc rmute rcork rvol
+    local -a items=()
+    while IFS=$'\t' read -r ridx rapp rmedia rbin rsrc rmute rcork rvol; do
+      local badge=""
+      [[ $rmute == yes ]] && badge+=" · 🔇 MUDO"
+      [[ $rcork == yes ]] && badge+=" · ⏸"
+      items+=("$ridx"$'\t'"🎙️ $(trunc "${rapp:-app $ridx}" 28) · $(trunc "$rmedia" 22) ← $(short_desc "$(source_desc_by_index "$rsrc")" 26) · ${rvol}%${badge}")
+    done < <(pactl_source_outputs)
+    if ((${#items[@]} == 0)); then
+      ui_info "Nenhum app gravando áudio agora."
+      ui_info "O microfone ainda pode estar armado: veja em Entradas se ele está mutado."
+      pause
+      return 0
+    fi
+    sel=$(pick_one "Escolha o app:" "${items[@]}") || return 0
+    local line app media bin src mute cork vol
+    line=$(pactl_source_outputs | awk -F'\t' -v i="$sel" '$1 == i {print; exit}')
+    IFS=$'\t' read -r _ app media bin src mute cork vol <<<"$line"
+    local choice
+    choice=$(ui_choose "${app:-app $sel} gravando em $(source_desc_by_index "$src"):" \
+      "🔇  Mutar / desmutar" \
+      "🔊  Ajustar volume" \
+      "➡️   Mover para outra fonte" \
+      "↩  Voltar") || continue
+    case $choice in
+      *"Mutar"*)
+        local newmute=1
+        [[ $mute == yes ]] && newmute=0
+        pactl set-source-output-mute "$sel" "$newmute"
+        pause
+        ;;
+      *"Ajustar volume"*) adjust_volume source-output "$sel" "$vol" "$mute" "${app:-app $sel}" ;;
+      *"Mover"*)
+        local target tname tdesc tmon ticon
+        local -a targets=()
+        while IFS=$'\t' read -r tname tdesc tmon; do
+          ticon="🎙️"
+          [[ $tmon != "n/a" ]] && ticon="📡"
+          targets+=("$tname"$'\t'"$ticon $tdesc")
+        done < <(pactl_sources | awk -F'\t' '{print $2 "\t" $3 "\t" $8}')
+        target=$(pick_one "Mover para qual fonte?" "${targets[@]}") || continue
+        local tidx
+        tidx=$(source_index_by_name "$target")
+        pactl move-source-output "$sel" "$tidx" && ui_ok "App movido para $(source_desc_by_name "$target")."
+        pause
+        ;;
+    esac
+  done
+}
+
+menu_cards() {
+  local filter=${1:-}
+  [[ $filter == "-" ]] && filter=""
+  while :; do
+    sub_header "Placa de som" "Perfis, portas e caminhos de áudio"
+    local cname cdesc cactive calsa
+    local -a items=()
+    while IFS=$'\t' read -r cname cdesc cactive calsa; do
+      [[ -n $cname ]] || continue
+      [[ -n $filter && $cname != "$filter" ]] && continue
+      items+=("$cname"$'\t'"🎛️  $(trunc "${cdesc:-$cname}" 40) · $(trunc "$cactive" 32)")
+    done < <(pactl_cards)
+    if ((${#items[@]} == 0)); then
+      ui_err "Nenhuma placa encontrada."
+      pause
+      return 0
+    fi
+    local sel
+    sel=$(pick_one "Escolha a placa:" "${items[@]}") || return 0
+    menu_card_actions "$sel"
+    [[ -n $filter ]] && return 0
+  done
+}
+
+menu_card_actions() {
+  local card=$1
+  while :; do
+    clear_screen
+    local cname cdesc cactive calsa
+    local line
+    line=$(pactl_cards | awk -F'\t' -v c="$card" '$1 == c {print; exit}')
+    [[ -z $line ]] && { ui_err "Placa não encontrada."; pause; return; }
+    IFS=$'\t' read -r cname cdesc cactive calsa <<<"$line"
+    ui_section "🎛️  $(trunc "${cdesc:-$cname}" 60)"
+    ui_kv "Nome PipeWire" "$cname"
+    ui_kv "Perfil ativo" "$cactive"
+    ui_kv "Card ALSA" "${calsa:-?}"
+    echo
+    local choice
+    choice=$(ui_choose "O que fazer nesta placa?" \
+      "🎚️  Escolher perfil" \
+      "🔊  Forçar modo alto-falante" \
+      "🎧  Forçar modo fone/headset" \
+      "🎛️  Abrir mixer ALSA" \
+      "ℹ️   Detalhes" \
+      "↩  Voltar") || return 0
+    case $choice in
+      *"Escolher perfil"*) choose_card_profile "$cname" ;;
+      *"Forçar modo alto"*) force_card_mode "$cname" speaker ;;
+      *"Forçar modo fone"*) force_card_mode "$cname" headphone ;;
+      *"Abrir mixer"*)
+        if [[ $calsa =~ ^[0-9]+$ ]]; then menu_alsa "$calsa"; else menu_alsa; fi
+        ;;
+      *"Detalhes"*) card_details "$cname" ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+choose_card_profile() {
+  local card=$1
+  local profs active
+  profs=$(card_profiles "$card")
+  active=$(card_active_profile "$card")
+  local pname pline avail mark
+  local -a items=()
+  while IFS=$'\t' read -r pname pline; do
+    [[ -n $pname ]] || continue
+    avail="disponível"
+    [[ $pline == *"available: no"* ]] && avail="indisponível"
+    mark=""
+    [[ $pname == "$active" ]] && mark=" · ATIVO"
+    items+=("$pname"$'\t'"$(trunc "$pline" 66) [${avail}]${mark}")
+  done < <(card_profiles "$card" | awk -F'\t' '$1 == "PROFILE" {print $2 "\t" $3}')
+  if ((${#items[@]} == 0)); then ui_info "Essa placa não expõe perfis."; pause; return; fi
+  local sel
+  sel=$(pick_one "Escolha o perfil:" "${items[@]}") || return
+  if pactl set-card-profile "$card" "$sel"; then ui_ok "Perfil aplicado: $sel"; else ui_err "O servidor recusou esse perfil (pode estar indisponível)."; fi
+  pause
+}
+
+force_card_mode() {
+  local card=$1 mode=$2
+  local profs want="" calsa
+  profs=$(card_profiles "$card")
+  calsa=$(pactl_cards | awk -F'\t' -v c="$card" '$1 == c {print $4; exit}')
+  if [[ $mode == speaker ]]; then
+    want=$(pick_profile "$profs" "Speaker.*Mic|Mic.*Speaker")
+    [[ -z $want ]] && want=$(pick_profile "$profs" "Speaker" 1)
+  else
+    want=$(pick_profile "$profs" "Headphones.*Mic|Mic.*Headphones")
+    [[ -z $want ]] && want=$(pick_profile "$profs" "Headphones" 1)
+  fi
+  if [[ -n $want ]]; then
+    pactl set-card-profile "$card" "$want" 2>/dev/null && ui_ok "Perfil → $want" || ui_warn "Não consegui trocar o perfil."
+    sleep 0.3
+  else
+    ui_warn "Nenhum perfil adequado encontrado."
+  fi
+  if [[ -n $calsa ]]; then
+    if [[ $mode == speaker ]]; then
+      alsa_has_control "$calsa" "Speaker" && alsa_set_switch "$calsa" "Speaker" on
+      alsa_has_control "$calsa" "Headphone" && alsa_set_switch "$calsa" "Headphone" off
+      ui_ok "ALSA: Speaker on / Headphone off."
+    else
+      alsa_has_control "$calsa" "Speaker" && alsa_set_switch "$calsa" "Speaker" off
+      alsa_has_control "$calsa" "Headphone" && alsa_set_switch "$calsa" "Headphone" on
+      ui_ok "ALSA: Speaker off / Headphone on."
+    fi
+  fi
+  pause
+}
+
+card_details() {
+  local card=$1
+  clear_screen
+  ui_section "Detalhes da placa"
+  local cname cdesc cactive calsa
+  local line
+  line=$(pactl_cards | awk -F'\t' -v c="$card" '$1 == c {print; exit}')
+  IFS=$'\t' read -r cname cdesc cactive calsa <<<"$line"
+  ui_kv "Nome" "$cname"
+  ui_kv "Descrição" "${cdesc:-?}"
+  ui_kv "Perfil ativo" "$cactive"
+  ui_kv "Card ALSA" "${calsa:-?}"
+  echo
+  ui_section "Perfis"
+  card_profiles "$cname" | awk -F'\t' '$1 == "PROFILE" {print "  " ($3 ~ /available: yes/ ? "✔" : "✖") " " $2}'
+  echo
+  ui_section "Dispositivos desta placa"
+  local idx name desc mute vol state port pavail card2
+  while IFS=$'\t' read -r idx name desc mute vol state port pavail card2; do
+    [[ $card2 == "$cname" ]] && printf '  🎧 %s · %s%% · mudo: %s\n' "$desc" "$vol" "$mute"
+  done < <(pactl_sinks)
+  ui_info "Microfones e monitores são gerenciados no menu Entradas."
+  pause
+}
+
+menu_alsa() {
+  local preferred=${1:-}
+  while :; do
+    clear_screen
+    ui_section "🎚️  Mixer ALSA"
+    if [[ -n $preferred ]]; then
+      menu_alsa_card "$preferred"
+      preferred=""
+      continue
+    fi
+    local id cname
+    local -a items=()
+    while IFS=$'\t' read -r id cname; do
+      [[ -n $id ]] || continue
+      items+=("$id"$'\t'"🔊 card $id · $cname")
+    done < <(alsa_cards)
+    if ((${#items[@]} == 0)); then
+      ui_err "Nenhuma placa ALSA encontrada."
+      pause
+      return 0
+    fi
+    local sel
+    sel=$(pick_one "Escolha a placa ALSA:" "${items[@]}") || return 0
+    menu_alsa_card "$sel"
+  done
+}
+
+menu_alsa_card() {
+  local card=$1
+  while :; do
+    clear_screen
+    local cname
+    cname=$(alsa_cards | awk -F'\t' -v c="$card" '$1 == c {print $2; exit}')
+    ui_section "🎚️  Card ALSA $card · ${cname:-?}"
+    local jack hp hm
+    jack=$(alsa_jack_state "$card" "Headphone Jack")
+    hp=$(alsa_control_value "$card" "Headphone")
+    hm=$(alsa_control_value "$card" "Headphone Mixer")
+    ui_kv "Jack fone" "${jack:-n/a}"
+    ui_kv "Headphone" "${hp:-n/a}"
+    ui_kv "Headphone Mixer" "${hm:-n/a}"
+    echo
+    local choice
+    choice=$(ui_choose "O que fazer no mixer?" \
+      "⭐  Controles essenciais" \
+      "🔍  Todos os controles (com busca)" \
+      "🖥️  Abrir alsamixer" \
+      "📄  Mostrar todo o estado" \
+      "↩  Voltar") || return 0
+    case $choice in
+      *"essenciais"*) menu_alsa_essential "$card" ;;
+      *"Todos"*) menu_alsa_all "$card" ;;
+      *"alsamixer"*)
+        if has alsamixer; then clear_screen; alsamixer -c "$card"; clear_screen; else ui_err "alsamixer não instalado (alsa-utils)."; pause; fi
+        ;;
+      *"Mostrar todo"*)
+        if ((USE_GUM)); then LC_ALL=C amixer -c "$card" contents 2>/dev/null | gum pager; else LC_ALL=C amixer -c "$card" contents 2>/dev/null; pause; fi
+        ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+menu_alsa_essential() {
+  local card=$1
+  local -a names=("Speaker" "Headphone" "Headphone Mixer" "DAC" "Internal Mic" "Headset Mic" "ADC" "ADC PGA Gain" "Mic Boost" "Auto-Mute Mode")
+  local -a items=()
+  local c
+  for c in "${names[@]}"; do
+    alsa_has_control "$card" "$c" && items+=("$c"$'\t'"🎚️  $(printf '%-16s' "$c") $(alsa_control_value "$card" "$c")")
+  done
+  if ((${#items[@]} == 0)); then ui_info "Nenhum controle essencial encontrado."; pause; return; fi
+  local sel
+  sel=$(pick_one "Controles essenciais:" "${items[@]}") || return
+  alsa_control_actions "$card" "$sel" ""
+}
+
+menu_alsa_all() {
+  local card=$1
+  local -a items=()
+  local spec ctl idx
+  while IFS= read -r spec; do
+    [[ -n $spec ]] || continue
+    ctl=${spec%,*}
+    idx=${spec##*,}
+    items+=("$spec"$'\t'"🎚️  $ctl [$idx] · $(alsa_control_value "$card" "$ctl" "$idx")")
+  done < <(alsa_mixer_controls "$card")
+  if ((${#items[@]} == 0)); then ui_info "Nenhum controle simples encontrado."; pause; return; fi
+  local sel
+  sel=$(pick_filter "Todos os controles (digite para filtrar):" "${items[@]}") || return
+  local name=${sel%,*} index=${sel##*,}
+  alsa_control_actions "$card" "$name" "$index"
+}
+
+alsa_control_actions() {
+  local card=$1 ctl=$2 idx=${3:-}
+  while :; do
+    clear_screen
+    local caps val
+    caps=$(alsa_capabilities "$card" "$ctl" "$idx")
+    val=$(alsa_control_value "$card" "$ctl" "$idx")
+    ui_section "🎚️  $ctl${idx:+ [$idx]}"
+    ui_kv "Valor" "$val"
+    ui_kv "Capacidades" "${caps:-?}"
+    local -a opts=()
+    [[ $caps == *pswitch* || $caps == *cswitch* ]] && opts+=("🔇  Alternar mute/switch")
+    [[ $caps == *pvolume* || $caps == *cvolume* ]] && opts+=("🔊  Volume 100%" "🔊  Volume 75%" "🔊  Volume 50%" "🔊  Volume 25%")
+    [[ $caps == *enum* ]] && opts+=("📋  Escolher item")
+    opts+=("ℹ️   Detalhes" "↩  Voltar")
+    local choice
+    choice=$(ui_choose "Ajustar '$ctl':" "${opts[@]}") || return 0
+    case $choice in
+      *"Alternar"*) LC_ALL=C amixer -c "$card" sset "$(alsa_spec "$ctl" "$idx")" toggle >/dev/null 2>&1 ;;
+      *"Volume 100"*) alsa_set_volume "$card" "$ctl" 100 "$idx" ;;
+      *"Volume 75"*) alsa_set_volume "$card" "$ctl" 75 "$idx" ;;
+      *"Volume 50"*) alsa_set_volume "$card" "$ctl" 50 "$idx" ;;
+      *"Volume 25"*) alsa_set_volume "$card" "$ctl" 25 "$idx" ;;
+      *"Escolher item"*)
+        local -a eitems=()
+        local item
+        while IFS= read -r item; do [[ -n $item ]] && eitems+=("$item"$'\t'"$item"); done < <(alsa_enum_items "$card" "$ctl" "$idx")
+        if ((${#eitems[@]} == 0)); then ui_err "Nenhum item encontrado."; pause; continue; fi
+        local esel
+        esel=$(pick_one "Escolha o item:" "${eitems[@]}") || continue
+        LC_ALL=C amixer -c "$card" sset "$(alsa_spec "$ctl" "$idx")" "$esel" >/dev/null 2>&1
+        ;;
+      *"Detalhes"*)
+        if ((USE_GUM)); then
+          gum style --border rounded --border-foreground 117 --padding "0 1" \
+            "$(LC_ALL=C amixer -c "$card" sget "$(alsa_spec "$ctl" "$idx")" 2>/dev/null)"
+        else
+          LC_ALL=C amixer -c "$card" sget "$(alsa_spec "$ctl" "$idx")" 2>/dev/null
+          pause
+        fi
+        ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+menu_diagnose() {
+  while :; do
+    clear_screen
+    ui_title_box "diagnóstico de áudio"
+    run_diagnosis
+    echo
+    local choice
+    choice=$(ui_choose "Próximo passo:" \
+      "🛠️  Corrigir saída automaticamente" \
+      "🎙️  Preparar / desmutar microfone" \
+      "🔄  Reiniciar serviços de áudio" \
+      "↩  Voltar") || return 0
+    case $choice in
+      *"Corrigir saída"*)
+        if ui_confirm "Aplicar correções na saída, streams e switches ALSA?"; then
+          repair_outputs
+          pause
+        fi
+        ;;
+      *"Preparar"*)
+        if ui_confirm "Desmutar o microfone e ligar o caminho de captura?"; then
+          repair_mic
+          pause
+        fi
+        ;;
+      *"Reiniciar"*) menu_restart ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+menu_restart() {
+  while :; do
+    clear_screen
+    ui_section "🔄  Reiniciar serviços de áudio"
+    ui_info "Isso derruba streams por alguns segundos; apps voltam sozinhos."
+    local choice
+    choice=$(ui_choose "O que reiniciar?" \
+      "🔄  Apenas WirePlumber" \
+      "🔄  Pilha completa (WirePlumber + PipeWire + Pulse)" \
+      "↩  Voltar") || return 0
+    case $choice in
+      *"WirePlumber"*) restart_audio wp ;;
+      *"Pilha completa"*) restart_audio full ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+restart_audio() {
+  local mode=$1
+  if has systemctl && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user restart wireplumber 2>/dev/null || true
+    if [[ $mode == full ]]; then
+      systemctl --user restart pipewire-pulse 2>/dev/null || true
+      systemctl --user restart pipewire 2>/dev/null || true
+    fi
+  elif has pulseaudio; then
+    pulseaudio -k 2>/dev/null || true
+  else
+    ui_err "Não encontrei systemd --user nem PulseAudio para reiniciar."
+    pause
+    return
+  fi
+  if ((USE_GUM)); then
+    gum spin --spinner globe --title "Aguardando o servidor de áudio voltar…" -- sleep 2
+  else
+    sleep 2
+  fi
+  if pactl info >/dev/null 2>&1; then
+    ui_ok "Servidor de áudio de volta."
+  else
+    ui_err "O servidor não respondeu. Veja: systemctl --user status pipewire wireplumber"
+  fi
+  pause
+}
+
+# ---------------------------------------------------------------------------
+# painel completo
+# ---------------------------------------------------------------------------
+full_panel() {
+  local f; f=$(work_path panel.txt)
+  local ds dsrc
+  ds=$(get_default_sink)
+  dsrc=$(get_default_source)
+  {
+    printf '%s %s\n' "$APP_NAME" "$APP_VERSION"
+    printf 'Gerado em %s · host %s · kernel %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(uname -n 2>/dev/null)" "$(uname -r 2>/dev/null)"
+    printf '\n── SERVIDOR DE ÁUDIO ─────────────────────────────────────────\n'
+    LC_ALL=C pactl info 2>&1
+
+    printf '\n── SAÍDAS ────────────────────────────────────────────────────\n'
+    local idx name desc mute vol state port pavail card
+    while IFS=$'\t' read -r idx name desc mute vol state port pavail card; do
+      local mark=""
+      [[ $name == "$ds" ]] && mark="[PADRÃO] "
+      printf '%s#%s %s\n' "$mark" "$idx" "$desc"
+      printf '   volume=%s%% · mudo=%s · estado=%s\n' "$vol" "$mute" "$state"
+      printf '   porta=%s (%s) · placa=%s\n' "$port" "$pavail" "${card:-?}"
+    done < <(pactl_sinks)
+
+    printf '\n── ENTRADAS ──────────────────────────────────────────────────\n'
+    local sidx sname sdesc smute svol sstate sport smonitor spavail
+    while IFS=$'\t' read -r sidx sname sdesc smute svol sstate sport smonitor spavail; do
+      local mark=""
+      [[ $sname == "$dsrc" ]] && mark="[PADRÃO] "
+      printf '%s#%s %s\n' "$mark" "$sidx" "$sdesc"
+      printf '   volume=%s%% · mudo=%s · estado=%s · porta=%s (%s)\n' "$svol" "$smute" "$sstate" "$sport" "$spavail"
+      [[ $smonitor != "n/a" && -n $smonitor ]] && printf '   monitor de=%s\n' "$smonitor"
+    done < <(pactl_sources)
+
+    printf '\n── STREAMS DE REPRODUÇÃO ────────────────────────────────────\n'
+    local x1 x2 x3 x4 x5 x6 x7 x8
+    while IFS=$'\t' read -r x1 x2 x3 x4 x5 x6 x7 x8; do
+      printf '#%s %s · %s → %s · vol=%s%% · mudo=%s · pausado=%s\n' \
+        "$x1" "${x2:-?}" "${x3:-}" "$(sink_desc_by_index "$x5")" "$x8" "$x6" "$x7"
+    done < <(pactl_sink_inputs)
+
+    printf '\n── STREAMS DE GRAVAÇÃO ───────────────────────────────────────\n'
+    while IFS=$'\t' read -r x1 x2 x3 x4 x5 x6 x7 x8; do
+      printf '#%s %s · %s ← %s · vol=%s%% · mudo=%s · pausado=%s\n' \
+        "$x1" "${x2:-?}" "${x3:-}" "$(source_desc_by_index "$x5")" "$x8" "$x6" "$x7"
+    done < <(pactl_source_outputs)
+
+    printf '\n── PLACAS E PERFIS ───────────────────────────────────────────\n'
+    local cname cdesc cactive calsa
+    while IFS=$'\t' read -r cname cdesc cactive calsa; do
+      printf '%s [%s]\n   perfil ativo: %s\n' "${cdesc:-$cname}" "$cname" "$cactive"
+      card_profiles "$cname" | awk -F'\t' '$1 == "PROFILE" {printf "   %s %s\n", ($3 ~ /available: yes/ ? "✔" : "✖"), $2}'
+    done < <(pactl_cards)
+
+    printf '\n── MIXER ALSA / JACKS ────────────────────────────────────────\n'
+    local cid cnm
+    while IFS=$'\t' read -r cid cnm; do
+      printf 'Card %s: %s\n' "$cid" "$cnm"
+      printf '   jack fone=%s · jack headset=%s\n' "$(alsa_jack_state "$cid" 'Headphone Jack')" "$(alsa_jack_state "$cid" 'Headset Mic Jack')"
+      local ctl
+      for ctl in "Speaker" "Headphone" "Headphone Mixer" "DAC" "Internal Mic" "Headset Mic" "ADC" "ADC PGA Gain" "Auto-Mute Mode"; do
+        alsa_has_control "$cid" "$ctl" && printf '   %-18s %s\n' "$ctl" "$(alsa_control_value "$cid" "$ctl")"
+      done
+    done < <(alsa_cards)
+
+    printf '\n── EVENTOS RECENTES DE ÁUDIO (kernel) ───────────────────────\n'
+    journalctl -b -k --no-pager 2>/dev/null | grep -iE 'es8316|sof-essx|snd_sof|snd_soc|snd_hda|audio' | tail -25
+  } >"$f" 2>&1
+
+  if ((USE_GUM)); then
+    gum pager <"$f" || cat "$f"
+  else
+    cat "$f"
+    pause
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# ajuda e entrada
+# ---------------------------------------------------------------------------
+usage() {
+  cat <<EOF
+$APP_NAME $APP_VERSION
+
+Seletor de som do sistema + diagnóstico de áudio mudo para Linux.
+Funciona com PipeWire (pipewire-pulse) ou PulseAudio.
+
+Uso:
+  $APP_NAME                 abre o seletor interativo (requer gum)
+  $APP_NAME --diagnose      diagnóstico rápido em texto; sai com 1 se achar alertas
+  $APP_NAME --panel         relatório técnico completo
+  $APP_NAME --plain         sem cores/gum, mesmo em terminal
+  $APP_NAME --help
+  $APP_NAME --version
+
+Dependências:
+  obrigatórias: bash 4+, pactl, servidor PulseAudio ou PipeWire-Pulse
+  TUI:          gum
+  opcionais:    amixer/alsamixer (alsa-utils), parec, pw-play ou paplay, ffmpeg
+
+Instalação rápida:
+  Arch:    sudo pacman -S gum libpulse pipewire-pulse alsa-utils
+  Debian:  sudo apt install gum pulseaudio-utils alsa-utils
+  Fedora:  sudo dnf install gum pulseaudio-utils alsa-utils
+  gum:     https://github.com/charmbracelet/gum
+EOF
+}
+
+install_hints() {
+  cat <<'EOF'
+✖ Dependência ausente para a interface.
+
+Instale:
+  Arch:    sudo pacman -S gum
+  Debian:  sudo apt install gum
+  Fedora:  sudo dnf install gum
+  macOS:   brew install gum
+  Manual:  https://github.com/charmbracelet/gum
+
+Sem gum você ainda pode rodar:
+  selector-audio --diagnose --plain
+EOF
+}
+
+main() {
+  local mode="tui"
+  while (($#)); do
+    case $1 in
+      -d | --diagnose) mode="diagnose" ;;
+      -p | --panel) mode="panel" ;;
+      --plain) PLAIN_MODE=1 ;;
+      -h | --help) usage; exit 0 ;;
+      -v | --version) printf '%s %s\n' "$APP_NAME" "$APP_VERSION"; exit 0 ;;
+      --selftest) mode="selftest" ;;
+      *) printf 'Opção desconhecida: %s\n\n' "$1" >&2; usage; exit 2 ;;
+    esac
+    shift
+  done
+
+  WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/selector-audio.XXXXXX") || exit 1
+
+  if [[ $mode == diagnose || $mode == panel || $mode == selftest ]]; then
+    if ((HAS_GUM && !PLAIN_MODE)) && [[ -t 1 ]]; then USE_GUM=1; fi
+    if ! init_audio; then
+      if ((USE_GUM)); then gum style --foreground 196 "  ✖ pactl não encontrado ou servidor de áudio indisponível."
+      else printf '✖ pactl não encontrado ou servidor de áudio indisponível.\n' >&2; fi
+      printf '  Verifique: pactl info · systemctl --user status pipewire pipewire-pulse\n' >&2
+      exit 1
+    fi
+    if [[ $mode == diagnose ]]; then
+      run_diagnosis
+      ((DIAG_ISSUES > 0)) && exit 1
+      exit 0
+    elif [[ $mode == panel ]]; then
+      full_panel
+      exit 0
+    else
+      # selftest: exercita os parsers sem TUI
+      printf '=== SAÍDAS ===\n'; pactl_sinks
+      printf '=== ENTRADAS ===\n'; pactl_sources
+      printf '=== STREAMS ===\n'; pactl_sink_inputs
+      printf '=== PLACAS ===\n'; pactl_cards
+      exit 0
+    fi
+  fi
+
+  if ((!HAS_GUM)); then
+    install_hints
+    exit 1
+  fi
+  USE_GUM=1
+  if ! init_audio; then
+    gum style --foreground 196 "  ✖ Servidor de áudio indisponível."
+    gum style --foreground 244 "  Verifique: pactl info · systemctl --user status pipewire pipewire-pulse"
+    exit 1
+  fi
+  menu_main
+}
+
+# Permite `source selector-audio` para testar funções sem abrir a TUI.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi
