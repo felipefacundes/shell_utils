@@ -85,9 +85,20 @@ CONFIGURAÇÃO AUTOMÁTICA:
         ~/.shell_utils_configs/shell_utils_update.conf
 
     Parâmetro necessário:
-        SHELL_UTILS_AUTO_UPDATE=1
+        SHELL_UTILS_AUTO_UPDATE=<número>
+        (0 = desativado; qualquer valor maior que 0 = ativado)
 
     Se esta configuração não estiver definida ou estiver como 0, a atualização automática será desativada.
+
+EXEMPLOS:
+    - Para executar uma atualização manual:
+        ${0##*/} -c
+
+    - Para ativar atualizações automáticas:
+        echo "SHELL_UTILS_AUTO_UPDATE=1" > ~/.shell_utils_configs/shell_utils_update.conf
+
+    - Para desativar atualizações automáticas:
+        echo "SHELL_UTILS_AUTO_UPDATE=0" > ~/.shell_utils_configs/shell_utils_update.conf
 
 MECANISMO DE ATUALIZAÇÃO:
     - O script verifica se há novas versões no repositório oficial.
@@ -150,9 +161,20 @@ CONFIGURACIÓN AUTOMÁTICA:
         ~/.shell_utils_configs/shell_utils_update.conf
 
     Parámetro necesario:
-        SHELL_UTILS_AUTO_UPDATE=1
+        SHELL_UTILS_AUTO_UPDATE=<número>
+        (0 = desactivado; cualquier valor mayor que 0 = activado)
 
     Si esta configuración no está definida o está como 0, la actualización automática será desactivada.
+
+EJEMPLOS:
+    - Para realizar una actualización manual:
+        ${0##*/} -c
+
+    - Para habilitar actualizaciones automáticas:
+        echo "SHELL_UTILS_AUTO_UPDATE=1" > ~/.shell_utils_configs/shell_utils_update.conf
+
+    - Para desactivar actualizaciones automáticas:
+        echo "SHELL_UTILS_AUTO_UPDATE=0" > ~/.shell_utils_configs/shell_utils_update.conf
 
 MECANISMO DE ACTUALIZACIÓN:
     - El script verifica si hay nuevas versiones en el repositorio oficial.
@@ -215,9 +237,20 @@ AUTOMATIC CONFIGURATION:
         ~/.shell_utils_configs/shell_utils_update.conf
 
     Required parameter:
-        SHELL_UTILS_AUTO_UPDATE=1
+        SHELL_UTILS_AUTO_UPDATE=<number>
+        (0 = disabled; any value greater than 0 = enabled)
 
     If this configuration is not set or is set to 0, automatic updates will be disabled.
+
+EXAMPLES:
+    - To perform a manual update:
+        ${0##*/} -c
+
+    - To enable automatic updates:
+        echo "SHELL_UTILS_AUTO_UPDATE=1" > ~/.shell_utils_configs/shell_utils_update.conf
+
+    - To disable automatic updates:
+        echo "SHELL_UTILS_AUTO_UPDATE=0" > ~/.shell_utils_configs/shell_utils_update.conf
 
 UPDATE MECHANISM:
     - The script checks for new versions in the official repository.
@@ -476,7 +509,8 @@ fi
 # Sanitized config loading.
 # Replaces a blind 'source "$CONFIG_FILE"' (which would execute arbitrary
 # code placed there) with a whitelist parser:
-#   - SHELL_UTILS_AUTO_UPDATE accepts only 0 or 1
+#   - SHELL_UTILS_AUTO_UPDATE accepts any non-negative integer
+#     (0 = disabled, any value > 0 = enabled)
 #   - UPDATE_CHECK_INTERVAL accepts only digits
 # Unknown keys are silently ignored.
 # ---------------------------------------------------------------------------
@@ -487,7 +521,7 @@ if [ -f "$CONFIG_FILE" ]; then
         value="${value//[[:space:]]/}"
         case "$key" in
             SHELL_UTILS_AUTO_UPDATE)
-                [[ "$value" =~ ^[01]$ ]] && SHELL_UTILS_AUTO_UPDATE="$value"
+                [[ "$value" =~ ^[0-9]+$ ]] && SHELL_UTILS_AUTO_UPDATE="$value"
                 ;;
             UPDATE_CHECK_INTERVAL)
                 [[ "$value" =~ ^[0-9]+$ ]] && UPDATE_CHECK_INTERVAL="$value"
@@ -502,7 +536,7 @@ fi
 # ---------------------------------------------------------------------------
 # Early exit when automatic updates are disabled and no relevant flag given.
 # ---------------------------------------------------------------------------
-if [ "$SHELL_UTILS_AUTO_UPDATE" != "1" ]; then
+if ! [[ "$SHELL_UTILS_AUTO_UPDATE" =~ ^[0-9]+$ ]] || [ "$SHELL_UTILS_AUTO_UPDATE" -le 0 ]; then
     case "$ARGUMENT" in
         -c|--check|-h|--help) ;;
         *) exit 0 ;;
@@ -538,7 +572,9 @@ case "$ARGUMENT" in
             exit 0
         fi
         rm -f "$UPDATE_LOCK_FILE" "$LAST_UPDATE_FILE"
-        export SHELL_UTILS_AUTO_UPDATE=1
+        if ! [[ "$SHELL_UTILS_AUTO_UPDATE" =~ ^[0-9]+$ ]] || [ "$SHELL_UTILS_AUTO_UPDATE" -le 0 ]; then
+            export SHELL_UTILS_AUTO_UPDATE=1
+        fi
         ;;
     -h|--help)
         printf '%s\n' "${MESSAGES[help]}" | less -i
