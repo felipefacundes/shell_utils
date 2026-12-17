@@ -1,66 +1,1848 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015,SC2094
 # License: GPLv3
 # Credits: Felipe Facundes
 
 : <<'DOCUMENTATION'
-This script is a battery monitoring tool designed to alert users when their laptop's battery level falls below certain 
-thresholds and to initiate a shutdown if necessary. 
+battery_check_unplugged - battery and power manager for window managers.
 
-Purpose:
-- To monitor battery status and provide alerts based on battery percentage.
+Runs as a background daemon, reads the battery directly from /sys (acpi is no
+longer needed), warns when the charger is unplugged and the charge is low, and
+runs a configurable power action when the charge becomes critical.
 
-Strengths:
-1. Real-time Monitoring: Continuously checks battery status every 20 seconds.
-2. User  Notifications: Sends critical notifications to the user when battery levels are low.
-3. Shutdown Mechanism: Automatically shuts down the system if the battery level drops below 30%, ensuring data safety.
-4. Lock File Management: Prevents multiple shutdown alerts from being triggered simultaneously.
-5. Logging: Records shutdown events in a log file for future reference.
+Defaults:
+  - below 30%  : "power unplugged" notification
+  - below 15%  : 15 s grace period (plug the charger to cancel), then poweroff
+  - package managers postpone the action, except at the 5% hard floor
 
-Capabilities:
-- Detects battery status using the 'acpi' command.
-- Utilizes 'notify-send' for user-friendly notifications.
-- Handles various battery percentage ranges with specific actions for each range.
+Run "battery_check_unplugged.sh help" for every command and option.
+
+Signals handled by the daemon: TERM/INT stop, HUP reload, USR1 check now.
+Testing hooks: BG_SYSFS_PATH (fake /sys/class/power_supply), --dry-run.
 DOCUMENTATION
 
-# Define a signal handler to capture SIGINT (Ctrl+C)
-trap 'kill $(jobs -p)' SIGTERM #SIGHUP #SIGINT #SIGQUIT #SIGABRT #SIGKILL #SIGALRM #SIGTERM
+set -uo pipefail
+shopt -s nullglob extglob
 
-TMPDIR="${TMPDIR:-/tmp}"
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+    echo "bash >= 4.4 required / é necessário bash >= 4.4" >&2
+    command -v notify-send >/dev/null && notify-send -u critical "battery-guard" "bash >= 4.4 required"
+    exit 1
+fi
 
-icon=~/.shell_utils/icons/exclamation.png
-log_file=~/.battery_check_unplugged.log
-lock_file="${TMPDIR}/battery_check_unplugged.lock_file"
-shutdown=false
+# ─── Constants and paths ──────────────────────────────────────────────────────
+readonly VERSION="3.0.0"
+readonly APP_NAME="battery-guard"
 
-while true
-    do sleep 20
-    battery_check=$(LC_ALL=c acpi | awk '{ print $6 }')
-    percent=$(LC_ALL=c acpi | sed 's/,/\n/g' | head -n2 | tail -n1 | sed 's/[[:space:]]//g' | cut -f 1 -d'%')
+SELF="${BASH_SOURCE[0]}"
+if command -v readlink >/dev/null; then
+    SELF="$(readlink -f -- "$SELF")"
+elif [[ "$SELF" != /* ]]; then
+    SELF="$PWD/$SELF"
+fi
+readonly SELF
 
-    if [[ "$percent" =~ ^[0-9]+$ ]] && [[ "$battery_check" == "remaining" ]]; then
+SYSFS="${BG_SYSFS_PATH:-/sys/class/power_supply}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$APP_NAME"
+CONFIG_FILE="$CONFIG_DIR/config"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/$APP_NAME"
+LOG_FILE="$LOG_DIR/$APP_NAME.log"
+if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR:-}" ]]; then
+    RUN_DIR="$XDG_RUNTIME_DIR/$APP_NAME"
+else
+    RUN_DIR="${TMPDIR:-/tmp}/$APP_NAME-$UID"
+fi
+LOCK_FILE="$RUN_DIR/daemon.lock"
+PID_FILE="$RUN_DIR/daemon.pid"
+PAUSE_FILE="$RUN_DIR/pause_until"
+SESSION_FILE="$RUN_DIR/session"
+OVERRIDE_FILE="$RUN_DIR/overrides"
 
-        if (( "$percent" > 35 )) && (( "$percent" < 60 )); then
-            [[ ! -f "$lock_file" ]] && notify-send -i "$icon" -u critical "<b>Battery Alert</b>" "Power Unplugged"
+# ─── Colors ───────────────────────────────────────────────────────────────────
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    C_RESET=$'\e[0m' C_BOLD=$'\e[1m' C_RED=$'\e[31m'
+    C_GREEN=$'\e[32m' C_YELLOW=$'\e[33m' C_CYAN=$'\e[36m'
+else
+    C_RESET='' C_BOLD='' C_RED='' C_GREEN='' C_YELLOW='' C_CYAN=''
+fi
 
-        elif (( "$percent" > 1 )) && (( "$percent" < 30 )); then
-            touch "$lock_file"
-            sleep 15
-            notify-send -i "$icon" -u critical "<b>Battery Alert</b>" "Battery below 30%.\nThe system will be shutdown"
+# ─── Language Detection ───────────────────────────────────────────────────────
+declare -A MESSAGES=()
+ACTIVE_LANG="en"
 
-            if ! pidof pacman >/dev/null; then
-                [[ ! -f "$log_file" ]] && touch "$log_file"
-                [[ "$shutdown" != true ]] && shutdown=true && echo -e "System shutdown: $(LC_ALL=c date "+%Y-%m-%d | %H:%M:%S")" >> "$log_file"
-                systemctl poweroff
-            else
-                sleep 5
-                notify-send -i "$icon" -u critical "<b>Battery Alert</b>" "Battery below 30%.\nYour system will be shutdown soon."
+system_lang() {
+    local l="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    if [[ "${l,,}" =~ ^pt([_.@-]|$) ]]; then echo pt; else echo en; fi
+}
+
+load_messages() {
+    ACTIVE_LANG="$1"
+    if [[ "$1" == pt ]]; then
+        MESSAGES=(
+            # notifications
+            [title_warn]="Bateria fraca: fora da tomada"
+            [body_warn]="Bateria em %s%%%s.\nConecte o carregador."
+            [title_critical]="Bateria crítica"
+            [body_grace]="Bateria em %s%%. O sistema vai %s em %s s.\nConecte o carregador para cancelar."
+            [body_blocked]="Bateria em %s%%. Ação adiada: \"%s\" está em execução.\nConecte o carregador agora."
+            [body_notify_only]="Bateria em %s%%. Conecte o carregador imediatamente."
+            [title_cancel]="Ação cancelada"
+            [body_cancel]="Carregador conectado ou gestão pausada."
+            [title_failed]="Falha na ação de energia"
+            [body_failed]="Não foi possível %s. Salve seu trabalho e conecte o carregador!"
+            [title_plug]="Carregador conectado"
+            [title_unplug]="Fora da tomada"
+            [body_level]="Bateria em %s%%."
+            [title_full]="Carga suficiente"
+            [body_full]="Bateria em %s%%. Você já pode desconectar o carregador."
+            [title_test]="Teste de notificação"
+            [body_test]="Se você está lendo isto, as notificações funcionam."
+            [title_deps]="Dependências ausentes"
+            [title_config]="Erro na configuração"
+            [body_config_kept]="A configuração anterior foi mantida."
+            [time_left]=" (cerca de %s restantes)"
+            # actions (used inside sentences)
+            [act_poweroff]="desligar"
+            [act_suspend]="suspender"
+            [act_hibernate]="hibernar"
+            [act_hybrid-sleep]="entrar em suspensão híbrida"
+            [act_suspend-then-hibernate]="suspender e depois hibernar"
+            [act_lock]="bloquear a tela"
+            [act_command]="executar o seu comando"
+            [act_notify]="apenas notificar"
+            # states
+            [st_discharging]="descarregando"
+            [st_charging]="carregando"
+            [st_full]="carregada"
+            [st_idle]="na tomada (sem carregar)"
+            # terminal
+            [err]="ERRO"
+            [warn]="AVISO"
+            [ok]="OK"
+            [e_unknown_opt]="opção desconhecida: %s"
+            [e_unknown_cmd]="comando desconhecido: %s"
+            [e_need_value]="a opção %s exige um valor"
+            [e_bad_value]="valor inválido para %s: '%s' (esperado: %s)"
+            [e_unknown_key]="chave desconhecida: %s"
+            [e_warn_crit]="o nível de aviso (%s%%) deve ser maior que o crítico (%s%%)"
+            [e_need_command]="a ação 'command' exige CUSTOM_COMMAND (use -C 'comando')"
+            [e_no_battery]="nenhuma bateria encontrada em %s"
+            [e_deps]="dependências obrigatórias ausentes:"
+            [e_dep_line]="%s  (pacote: %s)"
+            [e_run_dir]="diretório de execução inseguro ou sem permissão: %s"
+            [e_start]="o daemon não iniciou. Últimas linhas do log:"
+            [e_stop]="não foi possível parar o daemon (PID %s)"
+            [e_tty]="a TUI precisa de um terminal interativo"
+            [e_usage_config]="uso: config show|get CHAVE|set CHAVE VALOR|reset|edit|path"
+            [w_cfg_line]="%s, linha %s ignorada: %s"
+            [w_hibernate]="o kernel não informa suporte a hibernação; se falhar, o sistema será desligado"
+            [started]="daemon iniciado em segundo plano (PID %s)"
+            [already]="o daemon já está em execução (PID %s)"
+            [use_restart]="use 'restart' para aplicar os novos argumentos"
+            [stopped]="daemon parado"
+            [not_running]="o daemon não está em execução"
+            [reloaded]="configuração recarregada"
+            [new_session]="nova sessão gráfica detectada: reiniciando o daemon"
+            [paused]="gestão pausada por %s min (o piso de segurança continua ativo)"
+            [resumed]="gestão retomada"
+            [saved]="configuração salva em %s"
+            [reset_done]="configuração restaurada para o padrão"
+            [test_sent]="notificações de teste enviadas (nenhuma ação é executada)"
+            [test_failed]="notify-send falhou. Há um servidor de notificações (dunst, mako...) em execução?"
+            [no_log]="o log ainda está vazio"
+            # status
+            [s_battery]="Bateria"
+            [s_state]="Estado"
+            [s_time_empty]="Tempo restante"
+            [s_time_full]="Até carregar"
+            [s_health]="Saúde"
+            [s_daemon]="Daemon"
+            [s_running]="em execução (PID %s)"
+            [s_stopped]="parado"
+            [s_paused]="pausado por mais %s min"
+            [s_overrides]="Argumentos ativos"
+            [s_rules]="Regras"
+            [s_rule]="aviso <%s%% · crítico <%s%% → %s · piso %s%%"
+            [s_required]="Obrigatórias"
+            [s_optional]="Opcionais"
+            [s_missing]="ausente"
+            # log
+            [l_start]="daemon iniciado v%s (aviso %s%%, crítico %s%%, ação %s, dry-run %s)"
+            [l_stop]="daemon encerrado"
+            [l_warn]="aviso de bateria baixa: %s%%"
+            [l_grace]="nível crítico %s%%: aguardando %s s"
+            [l_cancel]="ação cancelada em %s%%"
+            [l_blocked]="ação adiada em %s%% por '%s'"
+            [l_action]="executando ação '%s' com bateria em %s%%"
+            [l_dry]="[dry-run] ação '%s' NÃO executada (bateria %s%%)"
+            [l_fail]="a ação '%s' falhou"
+            [l_fallback]="usando 'poweroff' como alternativa"
+            [l_read_fail]="não foi possível ler a bateria"
+            [l_plug]="carregador conectado (%s%%)"
+            [l_unplug]="carregador desconectado (%s%%)"
+            [l_reload]="configuração recarregada"
+            [l_reload_fail]="recarga rejeitada; configuração anterior mantida"
+            # settings
+            [k_WARN_LEVEL]="Avisar abaixo de (%%)"
+            [k_CRITICAL_LEVEL]="Crítico abaixo de (%%, 0 = desliga a ação)"
+            [k_HARD_FLOOR]="Piso de segurança (%%, 0 = desativado)"
+            [k_CRITICAL_ACTION]="Ação no nível crítico"
+            [k_CUSTOM_COMMAND]="Comando personalizado"
+            [k_GRACE_SECONDS]="Carência antes da ação (s)"
+            [k_COOLDOWN_SECONDS]="Intervalo mínimo entre ações (s)"
+            [k_CHECK_INTERVAL]="Intervalo de verificação (s)"
+            [k_WARN_REPEAT_SECONDS]="Repetir aviso a cada (s, 0 = uma vez)"
+            [k_BLOCKING_PROCESSES]="Processos que adiam a ação"
+            [k_NOTIFY_PLUG_EVENTS]="Avisar ao conectar/desconectar"
+            [k_FULL_LEVEL]="Avisar carga alcançada (%%, 0 = não)"
+            [k_SOUND_ENABLED]="Som nos alertas"
+            [k_SOUND_FILE]="Arquivo de som"
+            [k_ICON]="Ícone (caminho ou nome)"
+            [k_BRIGHTNESS_ON_WARN]="Reduzir brilho para (%%, 0 = não)"
+            [k_POWER_PROFILE_ON_WARN]="Perfil de energia na bateria fraca"
+            [k_ON_WARN_COMMAND]="Gancho: ao avisar"
+            [k_ON_PLUG_COMMAND]="Gancho: ao conectar"
+            [k_ON_UNPLUG_COMMAND]="Gancho: ao desconectar"
+            [k_LOG_MAX_LINES]="Máximo de linhas no log"
+            [k_UI_LANG]="Idioma"
+            # tui
+            [t_title]="GUARDIÃO DA BATERIA"
+            [t_menu]="O que deseja fazer?"
+            [t_help_nav]="↑/↓ navegar • enter escolher • esc voltar"
+            [t_start]="▶  Iniciar daemon"
+            [t_stop]="■  Parar daemon"
+            [t_restart]="↻  Reiniciar daemon"
+            [t_levels]="🔋 Níveis de bateria"
+            [t_action]="⚡ Ação crítica"
+            [t_notif]="🔔 Notificações"
+            [t_saving]="🌙 Economia de energia"
+            [t_advanced]="🔧 Avançado e ganchos"
+            [t_presets]="✨ Perfis prontos"
+            [t_pause]="⏸  Pausar"
+            [t_resume]="⏵  Retomar"
+            [t_test]="🧪 Testar notificações"
+            [t_logs]="📜 Ver log"
+            [t_autostart]="🚀 Iniciar junto com o WM"
+            [t_deps]="📦 Dependências"
+            [t_reset]="♻  Restaurar padrões"
+            [t_refresh]="⟳  Atualizar painel"
+            [t_quit]="✕  Sair"
+            [t_back]="← Voltar"
+            [t_yes]="Sim"
+            [t_no]="Não"
+            [t_on]="ligado"
+            [t_off]="desligado"
+            [t_empty]="(vazio)"
+            [t_pick]="Escolha o que alterar"
+            [t_press]="Pressione enter para voltar"
+            [t_minutes]="Pausar por quantos minutos?"
+            [t_confirm_reset]="Restaurar todas as configurações?"
+            [t_override_q]="O daemon usa argumentos que se sobrepõem ao arquivo. Reiniciar sem eles?"
+            [t_preset_default]="Padrão: avisa < 30%%, desliga < 15%%"
+            [t_preset_safe]="Cauteloso: avisa < 40%%, suspende < 20%%"
+            [t_preset_eco]="Econômico: reduz brilho e usa power-saver"
+            [t_preset_focus]="Apresentação: avisa < 20%%, suspende < 8%%, sem som"
+            [t_preset_done]="Perfil aplicado"
+        )
+    else
+        MESSAGES=(
+            [title_warn]="Low battery: power unplugged"
+            [body_warn]="Battery at %s%%%s.\nPlug in the charger."
+            [title_critical]="Critical battery"
+            [body_grace]="Battery at %s%%. The system will %s in %s s.\nPlug in the charger to cancel."
+            [body_blocked]="Battery at %s%%. Action postponed: \"%s\" is running.\nPlug in the charger now."
+            [body_notify_only]="Battery at %s%%. Plug in the charger immediately."
+            [title_cancel]="Action cancelled"
+            [body_cancel]="Charger connected or management paused."
+            [title_failed]="Power action failed"
+            [body_failed]="Could not %s. Save your work and plug in the charger!"
+            [title_plug]="Charger connected"
+            [title_unplug]="Power unplugged"
+            [body_level]="Battery at %s%%."
+            [title_full]="Charge reached"
+            [body_full]="Battery at %s%%. You can unplug the charger."
+            [title_test]="Notification test"
+            [body_test]="If you can read this, notifications work."
+            [title_deps]="Missing dependencies"
+            [title_config]="Configuration error"
+            [body_config_kept]="The previous configuration was kept."
+            [time_left]=" (about %s left)"
+            [act_poweroff]="power off"
+            [act_suspend]="suspend"
+            [act_hibernate]="hibernate"
+            [act_hybrid-sleep]="hybrid-sleep"
+            [act_suspend-then-hibernate]="suspend then hibernate"
+            [act_lock]="lock the screen"
+            [act_command]="run your command"
+            [act_notify]="only notify"
+            [st_discharging]="discharging"
+            [st_charging]="charging"
+            [st_full]="full"
+            [st_idle]="plugged in (not charging)"
+            [err]="ERROR"
+            [warn]="WARNING"
+            [ok]="OK"
+            [e_unknown_opt]="unknown option: %s"
+            [e_unknown_cmd]="unknown command: %s"
+            [e_need_value]="option %s requires a value"
+            [e_bad_value]="invalid value for %s: '%s' (expected: %s)"
+            [e_unknown_key]="unknown key: %s"
+            [e_warn_crit]="warning level (%s%%) must be higher than critical level (%s%%)"
+            [e_need_command]="action 'command' requires CUSTOM_COMMAND (use -C 'command')"
+            [e_no_battery]="no battery found in %s"
+            [e_deps]="required dependencies are missing:"
+            [e_dep_line]="%s  (package: %s)"
+            [e_run_dir]="runtime directory is unsafe or not writable: %s"
+            [e_start]="the daemon did not start. Last log lines:"
+            [e_stop]="could not stop the daemon (PID %s)"
+            [e_tty]="the TUI needs an interactive terminal"
+            [e_usage_config]="usage: config show|get KEY|set KEY VALUE|reset|edit|path"
+            [w_cfg_line]="%s, line %s ignored: %s"
+            [w_hibernate]="the kernel reports no hibernation support; on failure the system powers off"
+            [started]="daemon started in background (PID %s)"
+            [already]="the daemon is already running (PID %s)"
+            [use_restart]="use 'restart' to apply the new arguments"
+            [stopped]="daemon stopped"
+            [not_running]="the daemon is not running"
+            [reloaded]="configuration reloaded"
+            [new_session]="new graphical session detected: restarting the daemon"
+            [paused]="management paused for %s min (the safety floor stays active)"
+            [resumed]="management resumed"
+            [saved]="configuration saved to %s"
+            [reset_done]="configuration restored to defaults"
+            [test_sent]="test notifications sent (no action is executed)"
+            [test_failed]="notify-send failed. Is a notification server (dunst, mako...) running?"
+            [no_log]="the log is still empty"
+            [s_battery]="Battery"
+            [s_state]="State"
+            [s_time_empty]="Time left"
+            [s_time_full]="Until full"
+            [s_health]="Health"
+            [s_daemon]="Daemon"
+            [s_running]="running (PID %s)"
+            [s_stopped]="stopped"
+            [s_paused]="paused for %s more min"
+            [s_overrides]="Active arguments"
+            [s_rules]="Rules"
+            [s_rule]="warn <%s%% · critical <%s%% → %s · floor %s%%"
+            [s_required]="Required"
+            [s_optional]="Optional"
+            [s_missing]="missing"
+            [l_start]="daemon started v%s (warn %s%%, critical %s%%, action %s, dry-run %s)"
+            [l_stop]="daemon stopped"
+            [l_warn]="low battery warning: %s%%"
+            [l_grace]="critical level %s%%: waiting %s s"
+            [l_cancel]="action cancelled at %s%%"
+            [l_blocked]="action postponed at %s%% by '%s'"
+            [l_action]="running action '%s' with battery at %s%%"
+            [l_dry]="[dry-run] action '%s' NOT executed (battery %s%%)"
+            [l_fail]="action '%s' failed"
+            [l_fallback]="falling back to 'poweroff'"
+            [l_read_fail]="could not read the battery"
+            [l_plug]="charger connected (%s%%)"
+            [l_unplug]="charger disconnected (%s%%)"
+            [l_reload]="configuration reloaded"
+            [l_reload_fail]="reload rejected; previous configuration kept"
+            [k_WARN_LEVEL]="Warn below (%%)"
+            [k_CRITICAL_LEVEL]="Critical below (%%, 0 = no action)"
+            [k_HARD_FLOOR]="Safety floor (%%, 0 = disabled)"
+            [k_CRITICAL_ACTION]="Critical level action"
+            [k_CUSTOM_COMMAND]="Custom command"
+            [k_GRACE_SECONDS]="Grace period before action (s)"
+            [k_COOLDOWN_SECONDS]="Minimum time between actions (s)"
+            [k_CHECK_INTERVAL]="Check interval (s)"
+            [k_WARN_REPEAT_SECONDS]="Repeat warning every (s, 0 = once)"
+            [k_BLOCKING_PROCESSES]="Processes that postpone the action"
+            [k_NOTIFY_PLUG_EVENTS]="Notify on plug/unplug"
+            [k_FULL_LEVEL]="Notify charge reached (%%, 0 = no)"
+            [k_SOUND_ENABLED]="Alert sound"
+            [k_SOUND_FILE]="Sound file"
+            [k_ICON]="Icon (path or name)"
+            [k_BRIGHTNESS_ON_WARN]="Dim brightness to (%%, 0 = no)"
+            [k_POWER_PROFILE_ON_WARN]="Power profile on low battery"
+            [k_ON_WARN_COMMAND]="Hook: on warning"
+            [k_ON_PLUG_COMMAND]="Hook: on plug"
+            [k_ON_UNPLUG_COMMAND]="Hook: on unplug"
+            [k_LOG_MAX_LINES]="Maximum log lines"
+            [k_UI_LANG]="Language"
+            [t_title]="BATTERY GUARD"
+            [t_menu]="What would you like to do?"
+            [t_help_nav]="↑/↓ move • enter select • esc back"
+            [t_start]="▶  Start daemon"
+            [t_stop]="■  Stop daemon"
+            [t_restart]="↻  Restart daemon"
+            [t_levels]="🔋 Battery levels"
+            [t_action]="⚡ Critical action"
+            [t_notif]="🔔 Notifications"
+            [t_saving]="🌙 Power saving"
+            [t_advanced]="🔧 Advanced and hooks"
+            [t_presets]="✨ Presets"
+            [t_pause]="⏸  Pause"
+            [t_resume]="⏵  Resume"
+            [t_test]="🧪 Test notifications"
+            [t_logs]="📜 View log"
+            [t_autostart]="🚀 Start with the WM"
+            [t_deps]="📦 Dependencies"
+            [t_reset]="♻  Restore defaults"
+            [t_refresh]="⟳  Refresh panel"
+            [t_quit]="✕  Quit"
+            [t_back]="← Back"
+            [t_yes]="Yes"
+            [t_no]="No"
+            [t_on]="on"
+            [t_off]="off"
+            [t_empty]="(empty)"
+            [t_pick]="Choose what to change"
+            [t_press]="Press enter to go back"
+            [t_minutes]="Pause for how many minutes?"
+            [t_confirm_reset]="Restore all settings?"
+            [t_override_q]="The daemon uses arguments that override the file. Restart without them?"
+            [t_preset_default]="Default: warn < 30%%, power off < 15%%"
+            [t_preset_safe]="Cautious: warn < 40%%, suspend < 20%%"
+            [t_preset_eco]="Eco: dim screen and use power-saver"
+            [t_preset_focus]="Presentation: warn < 20%%, suspend < 8%%, muted"
+            [t_preset_done]="Preset applied"
+        )
+    fi
+}
+
+# Translate a key and apply printf arguments.
+msg() {
+    local key="$1"
+    shift
+    # shellcheck disable=SC2059
+    printf -- "${MESSAGES[$key]:-$key}" "$@"
+}
+
+say()      { printf '%s\n' "$(msg "$@")"; }
+ok()       { printf '%s[%s]%s %s\n' "$C_GREEN" "$(msg ok)" "$C_RESET" "$(msg "$@")"; }
+warning()  { printf '%s[%s]%s %s\n' "$C_YELLOW" "$(msg warn)" "$C_RESET" "$(msg "$@")" >&2; }
+error()    { printf '%s[%s]%s %s\n' "$C_RED$C_BOLD" "$(msg err)" "$C_RESET" "$(msg "$@")" >&2; }
+die()      { error "$@"; exit 1; }
+
+load_messages "$(system_lang)"
+
+# ─── Settings schema ──────────────────────────────────────────────────────────
+readonly ACTIONS="poweroff|suspend|hibernate|hybrid-sleep|suspend-then-hibernate|lock|command|notify"
+
+KEYS=(
+    WARN_LEVEL CRITICAL_LEVEL HARD_FLOOR CRITICAL_ACTION CUSTOM_COMMAND GRACE_SECONDS
+    COOLDOWN_SECONDS CHECK_INTERVAL WARN_REPEAT_SECONDS BLOCKING_PROCESSES
+    NOTIFY_PLUG_EVENTS FULL_LEVEL SOUND_ENABLED SOUND_FILE ICON BRIGHTNESS_ON_WARN
+    POWER_PROFILE_ON_WARN ON_WARN_COMMAND ON_PLUG_COMMAND ON_UNPLUG_COMMAND
+    LOG_MAX_LINES UI_LANG
+)
+
+declare -A TYPE=(
+    [WARN_LEVEL]="int:1:99"              [CRITICAL_LEVEL]="int:0:98"
+    [HARD_FLOOR]="int:0:50"              [CRITICAL_ACTION]="enum:$ACTIONS"
+    [CUSTOM_COMMAND]="str"               [GRACE_SECONDS]="int:0:600"
+    [COOLDOWN_SECONDS]="int:0:86400"     [CHECK_INTERVAL]="int:1:3600"
+    [WARN_REPEAT_SECONDS]="int:0:86400"  [BLOCKING_PROCESSES]="str"
+    [NOTIFY_PLUG_EVENTS]="bool"          [FULL_LEVEL]="int:0:100"
+    [SOUND_ENABLED]="bool"               [SOUND_FILE]="str"
+    [ICON]="str"                         [BRIGHTNESS_ON_WARN]="int:0:100"
+    [POWER_PROFILE_ON_WARN]="enum:none|power-saver|balanced|performance"
+    [ON_WARN_COMMAND]="str"              [ON_PLUG_COMMAND]="str"
+    [ON_UNPLUG_COMMAND]="str"            [LOG_MAX_LINES]="int:50:100000"
+    [UI_LANG]="enum:auto|pt|en"
+)
+
+declare -A DEFAULT=(
+    [WARN_LEVEL]=30            [CRITICAL_LEVEL]=15         [HARD_FLOOR]=5
+    [CRITICAL_ACTION]=poweroff [CUSTOM_COMMAND]=""         [GRACE_SECONDS]=15
+    [COOLDOWN_SECONDS]=300     [CHECK_INTERVAL]=20         [WARN_REPEAT_SECONDS]=60
+    [BLOCKING_PROCESSES]="pacman yay paru apt apt-get dpkg dnf rpm zypper xbps-install"
+    [NOTIFY_PLUG_EVENTS]=false [FULL_LEVEL]=0              [SOUND_ENABLED]=false
+    [SOUND_FILE]=""            [ICON]=""                   [BRIGHTNESS_ON_WARN]=0
+    [POWER_PROFILE_ON_WARN]=none
+    [ON_WARN_COMMAND]=""       [ON_PLUG_COMMAND]=""        [ON_UNPLUG_COMMAND]=""
+    [LOG_MAX_LINES]=1000       [UI_LANG]=auto
+)
+
+declare -A CFG=()
+declare -A OVR=()
+CLI_LANG=""
+DRY_RUN=false
+
+# Validate and normalize a value; the result is left in REPLY.
+valid_value() {
+    local key="$1" val="$2" type="${TYPE[$1]}" min max
+    REPLY="$val"
+    [[ "$val" != *$'\n'* ]] || return 1
+    case "$type" in
+        int:*)
+            IFS=: read -r _ min max <<<"$type"
+            [[ "$val" =~ ^[0-9]{1,6}$ ]] || return 1
+            REPLY=$((10#$val))
+            (( REPLY >= min && REPLY <= max )) ;;
+        bool)
+            case "${val,,}" in
+                true|yes|on|1|sim) REPLY=true ;;
+                false|no|off|0|nao|não) REPLY=false ;;
+                *) return 1 ;;
+            esac ;;
+        enum:*) [[ -n "$val" && "$val" != *'|'* && "|${type#enum:}|" == *"|$val|"* ]] ;;
+        *) return 0 ;;
+    esac
+}
+
+type_hint() {
+    local type="${TYPE[$1]}"
+    case "$type" in
+        int:*) local min max; IFS=: read -r _ min max <<<"$type"; echo "$min-$max" ;;
+        bool) echo "true|false" ;;
+        enum:*) echo "${type#enum:}" ;;
+        *) echo "text" ;;
+    esac
+}
+
+trim() {
+    local s="$1"
+    s="${s#"${s%%[![:space:]]*}"}"
+    REPLY="${s%"${s##*[![:space:]]}"}"
+}
+
+# The file is parsed, never sourced, so it cannot execute code while loading.
+read_config_file() {
+    local line key val n=0
+    [[ -r "$CONFIG_FILE" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        n=$((n + 1))
+        trim "$line"; line="$REPLY"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        if [[ "$line" != *=* ]]; then
+            warning w_cfg_line "$CONFIG_FILE" "$n" "$line"; continue
+        fi
+        trim "${line%%=*}"; key="$REPLY"
+        trim "${line#*=}"; val="$REPLY"
+        if [[ ${#val} -ge 2 && ( "$val" == \"*\" || "$val" == \'*\' ) ]]; then
+            val="${val:1:${#val}-2}"
+        fi
+        if [[ ! "$key" =~ ^[A-Z_]+$ || -z "${TYPE[$key]:-}" ]]; then
+            warning w_cfg_line "$CONFIG_FILE" "$n" "$(msg e_unknown_key "$key")"
+        elif valid_value "$key" "$val"; then
+            CFG[$key]="$REPLY"
+        else
+            warning w_cfg_line "$CONFIG_FILE" "$n" "$(msg e_bad_value "$key" "$val" "$(type_hint "$key")")"
+        fi
+    done < "$CONFIG_FILE"
+}
+
+apply_language() {
+    local lang="${CLI_LANG:-${CFG[UI_LANG]:-auto}}"
+    [[ "$lang" == auto ]] && lang="$(system_lang)"
+    load_messages "$lang"
+}
+
+# defaults < config file < command line (pass "file" to skip the command line)
+load_config() {
+    local key
+    CFG=()
+    for key in "${KEYS[@]}"; do CFG[$key]="${DEFAULT[$key]}"; done
+    read_config_file
+    if [[ "${1:-}" != file ]]; then
+        for key in "${!OVR[@]}"; do CFG[$key]="${OVR[$key]}"; done
+    fi
+    apply_language
+}
+
+check_consistency() {
+    if (( CFG[WARN_LEVEL] <= CFG[CRITICAL_LEVEL] )); then
+        error e_warn_crit "${CFG[WARN_LEVEL]}" "${CFG[CRITICAL_LEVEL]}"
+        return 1
+    fi
+    if [[ "${CFG[CRITICAL_ACTION]}" == command && -z "${CFG[CUSTOM_COMMAND]}" ]]; then
+        error e_need_command
+        return 1
+    fi
+}
+
+write_config() {
+    local key tmp
+    mkdir -p -- "$CONFIG_DIR" || return 1
+    tmp="$CONFIG_FILE.tmp.$$"
+    {
+        printf '# %s %s - KEY=value (parsed, never executed while loading)\n' "$APP_NAME" "$VERSION"
+        for key in "${KEYS[@]}"; do
+            printf '\n# %s [%s]\n%s=%s\n' "$(msg "k_$key")" "$(type_hint "$key")" "$key" "${CFG[$key]}"
+        done
+    } > "$tmp" && mv -f -- "$tmp" "$CONFIG_FILE"
+}
+
+# ─── Runtime directory and daemon detection ───────────────────────────────────
+ensure_dirs() {
+    ( umask 077; mkdir -p -- "$RUN_DIR" "$LOG_DIR" ) 2>/dev/null
+    [[ -d "$RUN_DIR" && -O "$RUN_DIR" && ! -L "$RUN_DIR" && -w "$RUN_DIR" ]] || die e_run_dir "$RUN_DIR"
+}
+
+# The daemon holds an exclusive lock on LOCK_FILE for its whole life.
+daemon_running() {
+    [[ -e "$LOCK_FILE" ]] || return 1
+    ! ( flock -n 8 ) 8<"$LOCK_FILE"
+}
+
+daemon_pid() {
+    local pid=""
+    [[ -r "$PID_FILE" ]] && read -r pid < "$PID_FILE"
+    printf '%s' "$pid"
+}
+
+session_id() {
+    printf '%s|%s|%s' "${DISPLAY:-}" "${WAYLAND_DISPLAY:-}" "${DBUS_SESSION_BUS_ADDRESS:-}"
+}
+
+# Minutes left in the pause window (0 = not paused).
+pause_left() {
+    local until_ts="" now
+    PAUSE_LEFT=0
+    [[ -r "$PAUSE_FILE" ]] && read -r until_ts < "$PAUSE_FILE"
+    [[ "$until_ts" =~ ^[0-9]+$ ]] || return 1
+    printf -v now '%(%s)T' -1
+    (( until_ts > now )) || return 1
+    PAUSE_LEFT=$(( (until_ts - now + 59) / 60 ))
+}
+
+# ─── Battery reading (sysfs) ──────────────────────────────────────────────────
+BAT_PERCENT=0 BAT_STATE=idle BAT_MINUTES="" BAT_HEALTH="" AC_ONLINE=""
+
+sysread() {
+    REPLY=""
+    [[ -r "$1" ]] || return 1
+    IFS= read -r REPLY 2>/dev/null < "$1"
+    [[ -n "$REPLY" ]]
+}
+
+sysnum() {
+    sysread "$1" || return 1
+    REPLY="${REPLY#-}"
+    [[ "$REPLY" =~ ^[0-9]+$ ]]
+}
+
+read_battery() {
+    local dev type status prefix rate_file cap
+    local count=0 cap_sum=0 cap_count=0 now_sum=0 full_sum=0 design_sum=0 rate_sum=0
+    local weighted=0 health_full=0 discharging=0 charging=0 full=0
+    AC_ONLINE="" BAT_MINUTES="" BAT_HEALTH=""
+
+    for dev in "$SYSFS"/*; do
+        sysread "$dev/type" || continue
+        type="$REPLY"
+        if [[ "$type" == Mains || "$type" == USB* ]]; then
+            if sysread "$dev/online"; then
+                if [[ "$REPLY" != 0 ]]; then AC_ONLINE=1; else AC_ONLINE="${AC_ONLINE:-0}"; fi
             fi
-        elif (( "$percent" > 1 )) && (( "$percent" < 35 )); then
-            notify-send -i "$icon" -u critical "<b>Battery Alert</b>" "Battery below 35%.\nYour system will be shutdown soon"
-            sleep 15
+            continue
+        fi
+        [[ "$type" == Battery ]] || continue
+        # Mice, headsets and controllers report scope=Device: ignore them.
+        sysread "$dev/scope" && [[ "$REPLY" == Device ]] && continue
+        sysread "$dev/present" && [[ "$REPLY" == 0 ]] && continue
+
+        status=""
+        sysread "$dev/status" && status="$REPLY"
+        cap=""
+        sysnum "$dev/capacity" && cap=$((10#$REPLY))
+
+        prefix=""
+        if [[ -r "$dev/energy_now" && -r "$dev/energy_full" ]]; then
+            prefix=energy rate_file="$dev/power_now"
+        elif [[ -r "$dev/charge_now" && -r "$dev/charge_full" ]]; then
+            prefix=charge rate_file="$dev/current_now"
+        fi
+        if [[ -n "$prefix" ]]; then
+            local now_v=0 full_v=0 design_v=0
+            sysnum "$dev/${prefix}_now" && now_v=$REPLY
+            sysnum "$dev/${prefix}_full" && full_v=$REPLY
+            sysnum "$dev/${prefix}_full_design" && design_v=$REPLY
+            if (( full_v > 0 )); then
+                weighted=$((weighted + 1))
+                now_sum=$((now_sum + now_v))
+                full_sum=$((full_sum + full_v))
+                if (( design_v > 0 )); then
+                    design_sum=$((design_sum + design_v))
+                    health_full=$((health_full + full_v))
+                fi
+                sysnum "$rate_file" && rate_sum=$((rate_sum + REPLY))
+                [[ -z "$cap" ]] && cap=$(( now_v * 100 / full_v ))
+            fi
+        fi
+        [[ -n "$cap" ]] || continue
+
+        count=$((count + 1))
+        cap_sum=$((cap_sum + cap))
+        cap_count=$((cap_count + 1))
+        case "$status" in
+            Discharging) discharging=$((discharging + 1)) ;;
+            Charging) charging=$((charging + 1)) ;;
+            Full) full=$((full + 1)) ;;
+        esac
+    done
+
+    (( count > 0 )) || return 1
+
+    if (( count > 1 && weighted == count && full_sum > 0 )); then
+        BAT_PERCENT=$(( now_sum * 100 / full_sum ))
+    else
+        BAT_PERCENT=$(( cap_sum / cap_count ))
+    fi
+    (( BAT_PERCENT > 100 )) && BAT_PERCENT=100
+
+    if (( discharging > 0 )); then BAT_STATE=discharging
+    elif (( charging > 0 )); then BAT_STATE=charging
+    elif (( full == count )); then BAT_STATE=full
+    elif [[ "$AC_ONLINE" == 0 ]]; then BAT_STATE=discharging
+    else BAT_STATE=idle
+    fi
+
+    if (( rate_sum > 0 )); then
+        if [[ $BAT_STATE == discharging ]]; then
+            BAT_MINUTES=$(( now_sum * 60 / rate_sum ))
+        elif [[ $BAT_STATE == charging ]] && (( full_sum > now_sum )); then
+            BAT_MINUTES=$(( (full_sum - now_sum) * 60 / rate_sum ))
         fi
     fi
-done
+    (( design_sum > 0 )) && BAT_HEALTH=$(( health_full * 100 / design_sum ))
+    return 0
+}
 
-# Wait for all child processes to finish
-wait
+fmt_minutes() {
+    if (( $1 >= 60 )); then printf '%dh %02dmin' $(($1 / 60)) $(($1 % 60))
+    else printf '%dmin' "$1"
+    fi
+}
+
+# ─── Dependencies ─────────────────────────────────────────────────────────────
+declare -A PACKAGE=(
+    [notify-send]="libnotify / libnotify-bin" [flock]="util-linux" [setsid]="util-linux"
+    [timeout]="coreutils" [sleep]="coreutils" [mkdir]="coreutils" [mv]="coreutils"
+    [systemctl|loginctl]="systemd / elogind" [loginctl]="systemd / elogind"
+    [gum]="gum (github.com/charmbracelet/gum)" [brightnessctl]="brightnessctl"
+    [powerprofilesctl]="power-profiles-daemon" [paplay|pw-play|canberra-gtk-play]="pulseaudio-utils / pipewire / libcanberra"
+)
+
+# True if any of the "a|b|c" alternatives exists.
+have() {
+    local alt alts
+    IFS='|' read -ra alts <<<"$1"
+    for alt in "${alts[@]}"; do
+        command -v "$alt" >/dev/null 2>&1 && return 0
+    done
+    return 1
+}
+
+# What is required depends on the selected action and enabled features.
+required_deps() {
+    REQUIRED=(notify-send flock setsid timeout sleep mkdir mv)
+    case "${CFG[CRITICAL_ACTION]}" in
+        poweroff|suspend|hibernate|hybrid-sleep|suspend-then-hibernate) REQUIRED+=("systemctl|loginctl") ;;
+        lock) REQUIRED+=(loginctl) ;;
+    esac
+    (( CFG[BRIGHTNESS_ON_WARN] > 0 )) && REQUIRED+=(brightnessctl)
+    [[ "${CFG[POWER_PROFILE_ON_WARN]}" != none ]] && REQUIRED+=(powerprofilesctl)
+    [[ "${CFG[SOUND_ENABLED]}" == true ]] && REQUIRED+=("paplay|pw-play|canberra-gtk-play")
+    [[ "${1:-}" == tui ]] && REQUIRED+=(gum)
+    return 0
+}
+
+require_deps() {
+    local dep missing=() list=""
+    required_deps "${1:-}"
+    for dep in "${REQUIRED[@]}"; do
+        have "$dep" || missing+=("$dep")
+    done
+    (( ${#missing[@]} == 0 )) && return 0
+
+    error e_deps
+    for dep in "${missing[@]}"; do
+        printf '  %s✗%s %s\n' "$C_RED" "$C_RESET" "$(msg e_dep_line "$dep" "${PACKAGE[$dep]:-$dep}")" >&2
+        list+="• $dep"$'\n'
+    done
+    if have notify-send; then
+        notify-send -a "$APP_NAME" -u critical -i dialog-error "$(msg title_deps)" "$list" 2>/dev/null
+    fi
+    exit 1
+}
+
+show_deps() {
+    local dep status=0 optional=(gum brightnessctl powerprofilesctl "paplay|pw-play|canberra-gtk-play")
+    required_deps
+    printf '%s%s%s\n' "$C_BOLD" "$(msg s_required)" "$C_RESET"
+    for dep in "${REQUIRED[@]}"; do
+        if have "$dep"; then
+            printf '  %s✓%s %s\n' "$C_GREEN" "$C_RESET" "$dep"
+        else
+            printf '  %s✗%s %s (%s)\n' "$C_RED" "$C_RESET" "$dep" "${PACKAGE[$dep]:-$dep}"
+            status=1
+        fi
+    done
+    printf '%s%s%s\n' "$C_BOLD" "$(msg s_optional)" "$C_RESET"
+    for dep in "${optional[@]}"; do
+        [[ " ${REQUIRED[*]} " == *" $dep "* ]] && continue
+        if have "$dep"; then
+            printf '  %s✓%s %s\n' "$C_GREEN" "$C_RESET" "$dep"
+        else
+            printf '  %s-%s %s (%s)\n' "$C_YELLOW" "$C_RESET" "$dep" "$(msg s_missing)"
+        fi
+    done
+    return $status
+}
+
+# ─── Logging, notifications and extras ────────────────────────────────────────
+FOREGROUND=false
+
+log() {
+    local text line lines=()
+    text="$(msg "$@")"
+    printf -v line '%(%Y-%m-%d %H:%M:%S)T %s' -1 "$text"
+    printf '%s\n' "$line" >> "$LOG_FILE"
+    [[ $FOREGROUND == true ]] && printf '%s\n' "$line"
+    mapfile -t lines < "$LOG_FILE"
+    if (( ${#lines[@]} > CFG[LOG_MAX_LINES] )); then
+        printf '%s\n' "${lines[@]: -CFG[LOG_MAX_LINES]}" > "$LOG_FILE"
+    fi
+}
+
+icon_path() {
+    if [[ -n "${CFG[ICON]}" ]]; then printf '%s' "${CFG[ICON]}"
+    elif [[ -f "$HOME/.shell_utils/icons/exclamation.png" ]]; then printf '%s' "$HOME/.shell_utils/icons/exclamation.png"
+    else printf 'battery-caution'
+    fi
+}
+
+# notify URGENCY TITLE BODY  (timeout: a missing server must never stall the daemon)
+notify() {
+    timeout 5 notify-send -a "$APP_NAME" -u "$1" -i "$(icon_path)" \
+        -h "string:x-canonical-private-synchronous:$APP_NAME" \
+        -h "string:x-dunst-stack-tag:$APP_NAME" \
+        -h "int:value:$BAT_PERCENT" \
+        -- "$2" "$3" 9>&-
+}
+
+play_sound() {
+    [[ "${CFG[SOUND_ENABLED]}" == true ]] || return 0
+    local file="${CFG[SOUND_FILE]:-/usr/share/sounds/freedesktop/stereo/dialog-warning.oga}"
+    if have paplay && [[ -r "$file" ]]; then timeout 10 paplay "$file" >/dev/null 2>&1 9>&- &
+    elif have pw-play && [[ -r "$file" ]]; then timeout 10 pw-play "$file" >/dev/null 2>&1 9>&- &
+    elif have canberra-gtk-play; then timeout 10 canberra-gtk-play -i dialog-warning >/dev/null 2>&1 9>&- &
+    fi
+}
+
+run_hook() {
+    [[ -n "$1" ]] || return 0
+    BG_PERCENT=$BAT_PERCENT BG_STATE=$BAT_STATE timeout 60 bash -c "$1" >> "$LOG_FILE" 2>&1 9>&- &
+}
+
+SAVED_BRIGHTNESS="" SAVED_PROFILE=""
+
+apply_savers() {
+    local info fields current
+    if (( CFG[BRIGHTNESS_ON_WARN] > 0 )) && [[ -z "$SAVED_BRIGHTNESS" ]]; then
+        info="$(timeout 5 brightnessctl -m -c backlight 2>/dev/null 9>&-)"
+        IFS=, read -ra fields <<<"${info%%$'\n'*}"
+        current="${fields[3]:-}"
+        current="${current%\%}"
+        if [[ "$current" =~ ^[0-9]+$ ]] && (( current > CFG[BRIGHTNESS_ON_WARN] )); then
+            timeout 5 brightnessctl -c backlight set "${CFG[BRIGHTNESS_ON_WARN]}%" >/dev/null 2>&1 9>&- &&
+                SAVED_BRIGHTNESS="${fields[2]}"
+        fi
+    fi
+    if [[ "${CFG[POWER_PROFILE_ON_WARN]}" != none && -z "$SAVED_PROFILE" ]]; then
+        current="$(timeout 5 powerprofilesctl get 2>/dev/null 9>&-)"
+        if [[ -n "$current" && "$current" != "${CFG[POWER_PROFILE_ON_WARN]}" ]]; then
+            timeout 5 powerprofilesctl set "${CFG[POWER_PROFILE_ON_WARN]}" >/dev/null 2>&1 9>&- &&
+                SAVED_PROFILE="$current"
+        fi
+    fi
+}
+
+restore_savers() {
+    if [[ -n "$SAVED_BRIGHTNESS" ]]; then
+        timeout 5 brightnessctl -c backlight set "$SAVED_BRIGHTNESS" >/dev/null 2>&1 9>&-
+        SAVED_BRIGHTNESS=""
+    fi
+    if [[ -n "$SAVED_PROFILE" ]]; then
+        timeout 5 powerprofilesctl set "$SAVED_PROFILE" >/dev/null 2>&1 9>&-
+        SAVED_PROFILE=""
+    fi
+}
+
+# ─── Power actions ────────────────────────────────────────────────────────────
+BLOCKER=""
+
+find_blocker() {
+    local name comm f list=()
+    local -A wanted=()
+    BLOCKER=""
+    read -ra list <<<"${CFG[BLOCKING_PROCESSES]//,/ }"
+    (( ${#list[@]} > 0 )) || return 1
+    # The kernel truncates process names to 15 characters.
+    for name in "${list[@]}"; do wanted["${name:0:15}"]=1; done
+    for f in /proc/[0-9]*/comm; do
+        comm=""
+        IFS= read -r comm 2>/dev/null < "$f"
+        if [[ -n "$comm" && -n "${wanted[$comm]:-}" ]]; then
+            BLOCKER="$comm"
+            return 0
+        fi
+    done
+    return 1
+}
+
+power_call() {
+    local verb="$1"
+    if have systemctl; then
+        timeout 120 systemctl --no-ask-password "$verb" 9>&- && return 0
+    fi
+    have loginctl && timeout 120 loginctl --no-ask-password "$verb" 9>&-
+}
+
+execute_action() {
+    local action="${CFG[CRITICAL_ACTION]}" rc=0
+    if [[ $DRY_RUN == true ]]; then
+        log l_dry "$action" "$BAT_PERCENT"
+        return 0
+    fi
+    log l_action "$action" "$BAT_PERCENT"
+    case "$action" in
+        lock) timeout 30 loginctl lock-session 9>&- || rc=1 ;;
+        command) BG_PERCENT=$BAT_PERCENT bash -c "${CFG[CUSTOM_COMMAND]}" >> "$LOG_FILE" 2>&1 9>&- || rc=1 ;;
+        *) power_call "$action" || rc=1 ;;
+    esac
+    (( rc == 0 )) && return 0
+
+    log l_fail "$action"
+    case "$action" in
+        suspend|hibernate|hybrid-sleep|suspend-then-hibernate)
+            log l_fallback
+            power_call poweroff && return 0 ;;
+    esac
+    notify critical "$(msg title_failed)" "$(msg body_failed "$(msg "act_$action")")"
+    return 1
+}
+
+# ─── Daemon ───────────────────────────────────────────────────────────────────
+PREV_PLUG="" LAST_WARN=0 LAST_CRIT_NOTICE=0 COOLDOWN_UNTIL=0 FULL_NOTIFIED=false
+RELOAD=false SLEEP_PID="" NOW=0
+
+nap() {
+    sleep "$1" 9>&- &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" 2>/dev/null
+    kill "$SLEEP_PID" 2>/dev/null
+    SLEEP_PID=""
+}
+
+floor_level() {
+    FLOOR=${CFG[HARD_FLOOR]}
+    (( FLOOR >= CFG[CRITICAL_LEVEL] )) && FLOOR=$(( CFG[CRITICAL_LEVEL] - 1 ))
+    (( FLOOR < 0 )) && FLOOR=0
+    return 0
+}
+
+is_critical() {
+    floor_level
+    (( BAT_PERCENT < CFG[CRITICAL_LEVEL] )) || (( FLOOR > 0 && BAT_PERCENT <= FLOOR ))
+}
+
+at_floor() { floor_level; (( FLOOR > 0 && BAT_PERCENT <= FLOOR )); }
+
+# Repeated critical notices are rate limited (at least 30 s apart).
+critical_notice_due() {
+    local every=${CFG[WARN_REPEAT_SECONDS]}
+    (( every < 30 )) && every=30
+    (( NOW - LAST_CRIT_NOTICE >= every )) || return 1
+    LAST_CRIT_NOTICE=$NOW
+}
+
+# Returns 0 if a blocker postpones the action.
+postponed_by_blocker() {
+    at_floor && return 1
+    find_blocker || return 1
+    if critical_notice_due; then
+        log l_blocked "$BAT_PERCENT" "$BLOCKER"
+        notify critical "$(msg title_critical)" "$(msg body_blocked "$BAT_PERCENT" "$BLOCKER")"
+        play_sound
+    fi
+    return 0
+}
+
+handle_critical() {
+    local action="${CFG[CRITICAL_ACTION]}" deadline
+
+    if [[ "$action" == notify ]]; then
+        if critical_notice_due; then
+            notify critical "$(msg title_critical)" "$(msg body_notify_only "$BAT_PERCENT")"
+            play_sound
+        fi
+        return 0
+    fi
+    (( NOW < COOLDOWN_UNTIL )) && return 0
+    postponed_by_blocker && return 0
+
+    if (( CFG[GRACE_SECONDS] > 0 )); then
+        log l_grace "$BAT_PERCENT" "${CFG[GRACE_SECONDS]}"
+        notify critical "$(msg title_critical)" \
+            "$(msg body_grace "$BAT_PERCENT" "$(msg "act_$action")" "${CFG[GRACE_SECONDS]}")"
+        play_sound
+        printf -v NOW '%(%s)T' -1
+        deadline=$(( NOW + CFG[GRACE_SECONDS] ))
+        while (( NOW < deadline )); do
+            nap 1
+            printf -v NOW '%(%s)T' -1
+            if ! read_battery || [[ $BAT_STATE != discharging ]] || { pause_left && ! at_floor; }; then
+                log l_cancel "$BAT_PERCENT"
+                notify normal "$(msg title_cancel)" "$(msg body_cancel)"
+                return 0
+            fi
+        done
+        # A transaction may have started during the grace period.
+        postponed_by_blocker && return 0
+    fi
+
+    execute_action
+    printf -v NOW '%(%s)T' -1
+    COOLDOWN_UNTIL=$(( NOW + CFG[COOLDOWN_SECONDS] ))
+}
+
+handle_plug_change() {
+    local plug=plugged
+    [[ $BAT_STATE == discharging ]] && plug=unplugged
+    if [[ -n "$PREV_PLUG" && "$PREV_PLUG" != "$plug" ]]; then
+        if [[ $plug == plugged ]]; then
+            log l_plug "$BAT_PERCENT"
+            [[ ${CFG[NOTIFY_PLUG_EVENTS]} == true ]] && notify normal "$(msg title_plug)" "$(msg body_level "$BAT_PERCENT")"
+            run_hook "${CFG[ON_PLUG_COMMAND]}"
+        else
+            log l_unplug "$BAT_PERCENT"
+            [[ ${CFG[NOTIFY_PLUG_EVENTS]} == true ]] && notify normal "$(msg title_unplug)" "$(msg body_level "$BAT_PERCENT")"
+            run_hook "${CFG[ON_UNPLUG_COMMAND]}"
+        fi
+    fi
+    PREV_PLUG=$plug
+}
+
+tick() {
+    local paused=false extra=""
+    printf -v NOW '%(%s)T' -1
+    handle_plug_change
+
+    if [[ $BAT_STATE != discharging ]]; then
+        LAST_WARN=0 LAST_CRIT_NOTICE=0
+        restore_savers
+        if (( CFG[FULL_LEVEL] > 0 && BAT_PERCENT >= CFG[FULL_LEVEL] )); then
+            if [[ $FULL_NOTIFIED == false ]]; then
+                notify normal "$(msg title_full)" "$(msg body_full "$BAT_PERCENT")"
+                FULL_NOTIFIED=true
+            fi
+        else
+            FULL_NOTIFIED=false
+        fi
+        return 0
+    fi
+    FULL_NOTIFIED=false
+
+    pause_left && paused=true
+    [[ $paused == true ]] && ! at_floor && return 0
+
+    if (( BAT_PERCENT < CFG[WARN_LEVEL] )) || is_critical; then
+        apply_savers
+    else
+        LAST_WARN=0
+        return 0
+    fi
+
+    if is_critical; then
+        handle_critical
+    elif (( LAST_WARN == 0 )) || (( CFG[WARN_REPEAT_SECONDS] > 0 && NOW - LAST_WARN >= CFG[WARN_REPEAT_SECONDS] )); then
+        [[ -n "$BAT_MINUTES" ]] && extra="$(msg time_left "$(fmt_minutes "$BAT_MINUTES")")"
+        log l_warn "$BAT_PERCENT"
+        notify critical "$(msg title_warn)" "$(msg body_warn "$BAT_PERCENT" "$extra")"
+        play_sound
+        (( LAST_WARN == 0 )) && run_hook "${CFG[ON_WARN_COMMAND]}"
+        LAST_WARN=$NOW
+    fi
+}
+
+reload_config() {
+    local key
+    local -A previous=()
+    RELOAD=false
+    for key in "${KEYS[@]}"; do previous[$key]="${CFG[$key]}"; done
+    restore_savers
+    load_config
+    required_deps
+    local dep bad=false
+    for dep in "${REQUIRED[@]}"; do have "$dep" || { bad=true; error e_dep_line "$dep" "${PACKAGE[$dep]:-$dep}"; }; done
+    if [[ $bad == true ]] || ! check_consistency; then
+        for key in "${KEYS[@]}"; do CFG[$key]="${previous[$key]}"; done
+        apply_language
+        log l_reload_fail
+        notify critical "$(msg title_config)" "$(msg body_config_kept)"
+    else
+        log l_reload
+    fi
+    LAST_WARN=0 LAST_CRIT_NOTICE=0 COOLDOWN_UNTIL=0
+}
+
+daemon_cleanup() {
+    [[ -n "$SLEEP_PID" ]] && kill "$SLEEP_PID" 2>/dev/null
+    restore_savers
+    log l_stop
+    rm -f -- "$PID_FILE" "$SESSION_FILE" "$OVERRIDE_FILE" 2>/dev/null
+}
+
+# run_daemon MODE  (MODE: foreground | background)
+run_daemon() {
+    local mode="$1" read_failed=false
+    ensure_dirs
+    exec 9>>"$LOCK_FILE"
+    if ! flock -w 2 9; then
+        ok already "$(daemon_pid)"
+        exit 0
+    fi
+    [[ $mode == foreground ]] && FOREGROUND=true
+
+    # Window managers started without a session manager may lack this variable.
+    if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ]]; then
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    fi
+
+    trap 'exit 0' TERM INT
+    if [[ $mode == background ]]; then trap 'RELOAD=true' HUP; else trap 'exit 0' HUP; fi
+    trap ':' USR1
+    trap daemon_cleanup EXIT
+
+    printf '%s\n' "$$" > "$PID_FILE"
+    log l_start "$VERSION" "${CFG[WARN_LEVEL]}" "${CFG[CRITICAL_LEVEL]}" "${CFG[CRITICAL_ACTION]}" "$DRY_RUN"
+
+    while true; do
+        [[ $RELOAD == true ]] && reload_config
+        if read_battery; then
+            read_failed=false
+            tick
+        elif [[ $read_failed == false ]]; then
+            log l_read_fail
+            read_failed=true
+        fi
+        [[ $RELOAD == true ]] || nap "${CFG[CHECK_INTERVAL]}"
+    done
+}
+
+# ─── Daemon control ───────────────────────────────────────────────────────────
+ORIGINAL_OPTS=()
+
+preflight() {
+    check_consistency || exit 1
+    require_deps "${1:-}"
+    read_battery || { error e_no_battery "$SYSFS"; notify critical "$APP_NAME" "$(msg e_no_battery "$SYSFS")"; exit 1; }
+    if [[ "${CFG[CRITICAL_ACTION]}" == hibernate && -r /sys/power/state ]]; then
+        local states=""
+        read -r states < /sys/power/state
+        [[ " $states " == *" disk "* ]] || warning w_hibernate
+    fi
+}
+
+start_daemon() {
+    local i pid old_session=""
+    preflight
+    ensure_dirs
+    if daemon_running; then
+        [[ -r "$SESSION_FILE" ]] && IFS= read -r old_session < "$SESSION_FILE"
+        if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" && -n "$old_session" && "$old_session" != "$(session_id)" ]]; then
+            ok new_session
+            stop_daemon >/dev/null || return 1
+        else
+            ok already "$(daemon_pid)"
+            (( ${#OVR[@]} > 0 )) && say use_restart
+            return 0
+        fi
+    fi
+
+    rm -f -- "$PID_FILE"
+    printf '%s\n' "$(session_id)" > "$SESSION_FILE"
+    if (( ${#OVR[@]} > 0 )) || [[ $DRY_RUN == true ]]; then
+        printf '%s\n' "${ORIGINAL_OPTS[*]}" > "$OVERRIDE_FILE"
+    else
+        rm -f -- "$OVERRIDE_FILE"
+    fi
+
+    setsid "$BASH" "$SELF" "${ORIGINAL_OPTS[@]}" __daemon </dev/null >>"$LOG_FILE" 2>&1 &
+
+    for ((i = 0; i < 60; i++)); do
+        if [[ -s "$PID_FILE" ]] && daemon_running; then
+            pid="$(daemon_pid)"
+            ok started "$pid"
+            return 0
+        fi
+        sleep 0.1
+    done
+    error e_start
+    tail_log 5 >&2
+    return 1
+}
+
+stop_daemon() {
+    local pid i cmdline=""
+    ensure_dirs
+    if ! daemon_running; then
+        ok not_running
+        return 0
+    fi
+    pid="$(daemon_pid)"
+    [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] || { error e_stop "${pid:-?}"; return 1; }
+    cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)"
+    [[ "$cmdline" == *"${SELF##*/}"* ]] || { error e_stop "$pid"; return 1; }
+    kill -TERM "$pid" 2>/dev/null
+    for ((i = 0; i < 100; i++)); do
+        daemon_running || { ok stopped; return 0; }
+        sleep 0.1
+    done
+    kill -KILL "$pid" 2>/dev/null
+    sleep 0.2
+    daemon_running && { error e_stop "$pid"; return 1; }
+    rm -f -- "$PID_FILE" "$SESSION_FILE" "$OVERRIDE_FILE"
+    ok stopped
+}
+
+reload_daemon() {
+    ensure_dirs
+    if daemon_running; then
+        kill -HUP "$(daemon_pid)" 2>/dev/null && ok reloaded
+    else
+        ok not_running
+        return 3
+    fi
+}
+
+pause_daemon() {
+    local minutes="${1:-30}" now
+    [[ "$minutes" =~ ^[0-9]{1,4}$ ]] && (( 10#$minutes >= 1 && 10#$minutes <= 1440 )) ||
+        die e_bad_value pause "$minutes" "1-1440"
+    ensure_dirs
+    printf -v now '%(%s)T' -1
+    printf '%s\n' "$(( now + 10#$minutes * 60 ))" > "$PAUSE_FILE"
+    ok paused "$((10#$minutes))"
+}
+
+resume_daemon() {
+    ensure_dirs
+    rm -f -- "$PAUSE_FILE"
+    daemon_running && kill -USR1 "$(daemon_pid)" 2>/dev/null
+    ok resumed
+}
+
+tail_log() {
+    local n="${1:-30}" lines=()
+    if [[ ! -s "$LOG_FILE" ]]; then say no_log; return 0; fi
+    mapfile -t lines < "$LOG_FILE"
+    (( ${#lines[@]} > n )) && lines=("${lines[@]: -n}")
+    printf '%s\n' "${lines[@]}"
+}
+
+test_notifications() {
+    local rc=0
+    require_deps
+    read_battery || BAT_PERCENT=50
+    notify normal "$(msg title_test)" "$(msg body_test)" || rc=1
+    sleep 2
+    notify critical "$(msg title_warn)" "$(msg body_warn "$BAT_PERCENT" "")" || rc=1
+    play_sound
+    if (( rc == 0 )); then ok test_sent; else error test_failed; return 1; fi
+}
+
+# ─── Status ───────────────────────────────────────────────────────────────────
+pad() {
+    local n=$(( $2 - ${#1} ))
+    (( n < 1 )) && n=1
+    printf '%s%*s' "$1" "$n" ''
+}
+
+row() { printf '  %s%s%s %s\n' "$C_CYAN" "$(pad "$1" 20)" "$C_RESET" "$2"; }
+
+level_color() {
+    if (( $1 < CFG[CRITICAL_LEVEL] )); then printf '%s' "$C_RED"
+    elif (( $1 < CFG[WARN_LEVEL] )); then printf '%s' "$C_YELLOW"
+    else printf '%s' "$C_GREEN"
+    fi
+}
+
+battery_bar() {
+    local width=30 filled i bar=""
+    filled=$(( BAT_PERCENT * width / 100 ))
+    for ((i = 0; i < width; i++)); do
+        if (( i < filled )); then bar+="█"; else bar+="░"; fi
+    done
+    printf '%s%s%s %s%%' "$(level_color "$BAT_PERCENT")" "$bar" "$C_RESET" "$BAT_PERCENT"
+}
+
+show_status() {
+    local running=false overrides=""
+    ensure_dirs
+    daemon_running && running=true
+    if read_battery; then
+        row "$(msg s_battery)" "$(battery_bar)"
+        row "$(msg s_state)" "$(msg "st_$BAT_STATE")"
+        if [[ -n "$BAT_MINUTES" ]]; then
+            local label=s_time_empty
+            [[ $BAT_STATE == charging ]] && label=s_time_full
+            row "$(msg $label)" "$(fmt_minutes "$BAT_MINUTES")"
+        fi
+        [[ -n "$BAT_HEALTH" ]] && row "$(msg s_health)" "$BAT_HEALTH%"
+    else
+        warning e_no_battery "$SYSFS"
+    fi
+    if [[ $running == true ]]; then
+        row "$(msg s_daemon)" "$C_GREEN$(msg s_running "$(daemon_pid)")$C_RESET"
+        [[ -r "$OVERRIDE_FILE" ]] && IFS= read -r overrides < "$OVERRIDE_FILE"
+        [[ -n "$overrides" ]] && row "$(msg s_overrides)" "$overrides"
+    else
+        row "$(msg s_daemon)" "$C_RED$(msg s_stopped)$C_RESET"
+    fi
+    pause_left && row "⏸" "$(msg s_paused "$PAUSE_LEFT")"
+    floor_level
+    row "$(msg s_rules)" "$(msg s_rule "${CFG[WARN_LEVEL]}" "${CFG[CRITICAL_LEVEL]}" "$(msg "act_${CFG[CRITICAL_ACTION]}")" "$FLOOR")"
+    [[ $running == true ]] || return 3
+}
+
+# Machine readable output for status bars (polybar, waybar, i3blocks...).
+show_status_short() {
+    read_battery || die e_no_battery "$SYSFS"
+    printf '%s%% %s\n' "$BAT_PERCENT" "$(msg "st_$BAT_STATE")"
+}
+
+show_status_json() {
+    local running=false paused=false class=normal
+    ensure_dirs
+    read_battery || die e_no_battery "$SYSFS"
+    daemon_running && running=true
+    pause_left && paused=true
+    (( BAT_PERCENT < CFG[WARN_LEVEL] )) && class=warning
+    is_critical && class=critical
+    printf '{"text":"%s%%","percentage":%s,"state":"%s","class":"%s","minutes":%s,"daemon":%s,"paused":%s}\n' \
+        "$BAT_PERCENT" "$BAT_PERCENT" "$BAT_STATE" "$class" "${BAT_MINUTES:-null}" "$running" "$paused"
+}
+
+show_autostart() {
+    local q="\"$SELF\""
+    cat_lines \
+        "# i3 (~/.config/i3/config)" "exec --no-startup-id $q start" "" \
+        "# sway (~/.config/sway/config)" "exec $q start" "" \
+        "# Hyprland (~/.config/hypr/hyprland.conf)" "exec-once = $q start" "" \
+        "# bspwm (~/.config/bspwm/bspwmrc)" "$q start" "" \
+        "# Openbox (~/.config/openbox/autostart) / labwc (~/.config/labwc/autostart)" "$q start &" "" \
+        "# awesome (rc.lua)" "awful.spawn.with_shell([[$q start]])" "" \
+        "# Qtile (autostart hook)" "subprocess.Popen([\"$SELF\", \"start\"])" "" \
+        "# dwm and others (~/.xinitrc, before 'exec <wm>')" "$q start"
+}
+
+cat_lines() { printf '%s\n' "$@"; }
+
+# ─── TUI (gum) ────────────────────────────────────────────────────────────────
+TUI_FLASH=""
+
+t_style() { gum style "$@"; }
+
+# ui_choose HEADER KEY LABEL [KEY LABEL...] -> REPLY=KEY (1 = esc)
+ui_choose() {
+    local header="$1" keys=() labels=() choice rc i height
+    shift
+    while (( $# >= 2 )); do keys+=("$1"); labels+=("$2"); shift 2; done
+    height=$(( ${#labels[@]} + 1 ))
+    (( height > 16 )) && height=16
+    choice="$(gum choose --header "$header" --height "$height" --cursor "❯ " \
+        --cursor.foreground 212 --header.foreground 99 -- "${labels[@]}")"
+    rc=$?
+    (( rc == 130 )) && exit 0
+    (( rc == 0 )) || return 1
+    for i in "${!labels[@]}"; do
+        if [[ "${labels[$i]}" == "$choice" ]]; then REPLY="${keys[$i]}"; return 0; fi
+    done
+    return 1
+}
+
+ui_confirm() {
+    gum confirm "$1" --affirmative "$(msg t_yes)" --negative "$(msg t_no)" --selected.background 212
+    local rc=$?
+    (( rc == 130 )) && exit 0
+    return $rc
+}
+
+ui_pause() { gum input --placeholder "$(msg t_press)" --prompt "↵ " >/dev/null; [[ $? -ne 130 ]] || exit 0; }
+
+# Remove ANSI colors and the "[OK]" style tag from captured command output.
+plain() {
+    REPLY="${1//$'\e['*([0-9;])m/}"
+    REPLY="${REPLY#\[+([A-Z])\] }"
+}
+flash_ok()  { plain "$1"; TUI_FLASH="$(t_style --foreground 42 -- "✓ $REPLY")"; }
+flash_err() { plain "$1"; TUI_FLASH="$(t_style --foreground 196 -- "✗ $REPLY")"; }
+
+tui_header() {
+    local panel
+    clear 2>/dev/null || printf '\e[H\e[2J'
+    t_style --border double --border-foreground 212 --foreground 212 --bold \
+        --align center --width 76 --padding "0 1" "⚡ $(msg t_title) ⚡" "v$VERSION"
+    panel="$(show_status)"
+    t_style --border rounded --border-foreground 99 --width 76 -- "$panel"
+    [[ -n "$TUI_FLASH" ]] && printf '%s\n' "$TUI_FLASH"
+    TUI_FLASH=""
+    t_style --faint "$(msg t_help_nav)"
+}
+
+display_value() {
+    local key="$1" val="${CFG[$1]}"
+    case "${TYPE[$key]}" in
+        bool) if [[ $val == true ]]; then msg t_on; else msg t_off; fi ;;
+        *)
+            [[ -n "$val" ]] || { msg t_empty; return; }
+            (( ${#val} > 26 )) && val="${val:0:25}…"
+            printf '%s' "$val" ;;
+    esac
+}
+
+daemon_overrides_active() { daemon_running && [[ -s "$OVERRIDE_FILE" ]]; }
+
+# Save CFG and make the running daemon pick it up.
+tui_commit() {
+    write_config || { flash_err "$CONFIG_FILE"; return 1; }
+    apply_language
+    flash_ok "$(msg saved "${CONFIG_FILE/#$HOME/\~}")"
+    if daemon_overrides_active; then
+        if ui_confirm "$(msg t_override_q)"; then
+            tui_restart
+        fi
+    elif daemon_running; then
+        reload_daemon >/dev/null
+    fi
+}
+
+# Restart the daemon using only the config file.
+tui_restart() {
+    local out
+    OVR=() ORIGINAL_OPTS=()
+    [[ -n "$CONFIG_OPT" ]] && ORIGINAL_OPTS=(--config "$CONFIG_FILE")
+    [[ -n "$CLI_LANG" ]] && ORIGINAL_OPTS+=(--lang "$CLI_LANG")
+    # A TUI opened with --dry-run must never start a daemon that really acts.
+    [[ $DRY_RUN == true ]] && ORIGINAL_OPTS+=(--dry-run)
+    stop_daemon >/dev/null 2>&1
+    if out="$( (start_daemon) 2>&1 )"; then flash_ok "${out##*$'\n'}"; else flash_err "$out"; fi
+}
+
+tui_edit() {
+    local key="$1" type="${TYPE[$1]}" old="${CFG[$1]}" value opts=() o rc problem
+    case "$type" in
+        bool)
+            ui_choose "$(msg "k_$key")" true "$(msg t_on)" false "$(msg t_off)" || return 0
+            value="$REPLY" ;;
+        enum:*)
+            IFS='|' read -ra opts <<<"${type#enum:}"
+            local pairs=()
+            for o in "${opts[@]}"; do
+                if [[ $key == CRITICAL_ACTION ]]; then pairs+=("$o" "$o  ($(msg "act_$o"))")
+                else pairs+=("$o" "$o")
+                fi
+            done
+            ui_choose "$(msg "k_$key")" "${pairs[@]}" || return 0
+            value="$REPLY" ;;
+        *)
+            value="$(gum input --header "$(msg "k_$key")  [$(type_hint "$key")]" --value="$old" \
+                --char-limit 0 --width 60 --header.foreground 99)"
+            rc=$?
+            (( rc == 130 )) && exit 0
+            (( rc == 0 )) || return 0 ;;
+    esac
+
+    if ! valid_value "$key" "$value"; then
+        flash_err "$(msg e_bad_value "$key" "$value" "$(type_hint "$key")")"
+        return 0
+    fi
+    CFG[$key]="$REPLY"
+    # A language picked here wins over the --lang used to open the TUI.
+    [[ $key == UI_LANG ]] && CLI_LANG=""
+
+    # Choosing "command" without a command: ask for it right away.
+    if [[ $key == CRITICAL_ACTION && $REPLY == command && -z "${CFG[CUSTOM_COMMAND]}" ]]; then
+        CFG[CUSTOM_COMMAND]="$(gum input --header "$(msg k_CUSTOM_COMMAND)" --char-limit 0 --width 60)"
+    fi
+    if ! problem="$(check_consistency 2>&1)"; then
+        load_config file
+        flash_err "$problem"
+        return 0
+    fi
+    required_deps
+    for o in "${REQUIRED[@]}"; do
+        if ! have "$o"; then
+            load_config file
+            flash_err "$(msg e_dep_line "$o" "${PACKAGE[$o]:-$o}")"
+            return 0
+        fi
+    done
+    tui_commit
+}
+
+# tui_section TITLE_KEY SETTING...
+tui_section() {
+    local title="$1" key pairs
+    shift
+    while true; do
+        tui_header
+        pairs=()
+        for key in "$@"; do
+            pairs+=("$key" "$(pad "$(msg "k_$key")" 44)$(display_value "$key")")
+        done
+        pairs+=(back "$(msg t_back)")
+        ui_choose "$(msg "$title") — $(msg t_pick)" "${pairs[@]}" || return 0
+        [[ $REPLY == back ]] && return 0
+        tui_edit "$REPLY"
+    done
+}
+
+tui_presets() {
+    local key lang
+    tui_header
+    ui_choose "$(msg t_presets)" \
+        default "$(msg t_preset_default)" safe "$(msg t_preset_safe)" \
+        eco "$(msg t_preset_eco)" focus "$(msg t_preset_focus)" back "$(msg t_back)" || return 0
+    [[ $REPLY == back ]] && return 0
+    local preset="$REPLY"
+    lang="${CFG[UI_LANG]}"
+    # Presets only change power rules; hooks, icon and language are preserved.
+    for key in WARN_LEVEL CRITICAL_LEVEL HARD_FLOOR CRITICAL_ACTION GRACE_SECONDS \
+        WARN_REPEAT_SECONDS BRIGHTNESS_ON_WARN POWER_PROFILE_ON_WARN SOUND_ENABLED; do
+        CFG[$key]="${DEFAULT[$key]}"
+    done
+    CFG[UI_LANG]="$lang"
+    case "$preset" in
+        safe) CFG[WARN_LEVEL]=40 CFG[CRITICAL_LEVEL]=20 CFG[CRITICAL_ACTION]=suspend CFG[GRACE_SECONDS]=30 ;;
+        eco)
+            CFG[WARN_LEVEL]=40
+            have brightnessctl && CFG[BRIGHTNESS_ON_WARN]=30
+            have powerprofilesctl && CFG[POWER_PROFILE_ON_WARN]=power-saver ;;
+        focus) CFG[WARN_LEVEL]=20 CFG[CRITICAL_LEVEL]=8 CFG[CRITICAL_ACTION]=suspend CFG[WARN_REPEAT_SECONDS]=300 ;;
+    esac
+    tui_commit && flash_ok "$(msg t_preset_done)"
+}
+
+run_tui() {
+    local toggle pausing out minutes
+    [[ -t 0 && -t 1 ]] || die e_tty
+    OVR=()
+    load_config file
+    require_deps tui
+    ensure_dirs
+    # The header already shows localized key help (ignored by older gum).
+    export GUM_CHOOSE_SHOW_HELP=false GUM_INPUT_SHOW_HELP=false GUM_CONFIRM_SHOW_HELP=false
+    trap 'exit 0' INT
+
+    while true; do
+        tui_header
+        if daemon_running; then toggle=(stop "$(msg t_stop)" restart "$(msg t_restart)")
+        else toggle=(start "$(msg t_start)")
+        fi
+        if pause_left; then pausing=(resume "$(msg t_resume)"); else pausing=(pause "$(msg t_pause)"); fi
+
+        ui_choose "$(msg t_menu)" "${toggle[@]}" \
+            levels "$(msg t_levels)" action "$(msg t_action)" notif "$(msg t_notif)" \
+            saving "$(msg t_saving)" advanced "$(msg t_advanced)" presets "$(msg t_presets)" \
+            "${pausing[@]}" test "$(msg t_test)" logs "$(msg t_logs)" \
+            autostart "$(msg t_autostart)" deps "$(msg t_deps)" reset "$(msg t_reset)" \
+            refresh "$(msg t_refresh)" quit "$(msg t_quit)" || break
+
+        case "$REPLY" in
+            start|restart) tui_restart ;;
+            stop) out="$(stop_daemon 2>&1)" && flash_ok "$out" || flash_err "$out" ;;
+            levels) tui_section t_levels WARN_LEVEL CRITICAL_LEVEL HARD_FLOOR FULL_LEVEL ;;
+            action) tui_section t_action CRITICAL_ACTION CUSTOM_COMMAND GRACE_SECONDS COOLDOWN_SECONDS BLOCKING_PROCESSES ;;
+            notif) tui_section t_notif WARN_REPEAT_SECONDS NOTIFY_PLUG_EVENTS SOUND_ENABLED SOUND_FILE ICON ;;
+            saving) tui_section t_saving BRIGHTNESS_ON_WARN POWER_PROFILE_ON_WARN CHECK_INTERVAL ;;
+            advanced) tui_section t_advanced ON_WARN_COMMAND ON_PLUG_COMMAND ON_UNPLUG_COMMAND LOG_MAX_LINES UI_LANG ;;
+            presets) tui_presets ;;
+            pause)
+                minutes="$(gum input --header "$(msg t_minutes)" --value 30)" || continue
+                out="$( (pause_daemon "$minutes") 2>&1 )" && flash_ok "$out" || flash_err "$out" ;;
+            resume) flash_ok "$(resume_daemon)" ;;
+            test) out="$( (test_notifications) 2>&1 )" && flash_ok "$out" || flash_err "$out" ;;
+            logs)
+                if [[ -s "$LOG_FILE" ]]; then tail_log 300 | gum pager
+                else flash_err "$(msg no_log)"
+                fi ;;
+            autostart) tui_header; show_autostart | t_style --border rounded --border-foreground 42 --padding "0 1"; ui_pause ;;
+            deps) tui_header; show_deps; ui_pause ;;
+            reset)
+                if ui_confirm "$(msg t_confirm_reset)"; then
+                    local key
+                    for key in "${KEYS[@]}"; do CFG[$key]="${DEFAULT[$key]}"; done
+                    tui_commit && flash_ok "$(msg reset_done)"
+                fi ;;
+            refresh) : ;;
+            quit) break ;;
+        esac
+    done
+}
+
+# ─── Command line ─────────────────────────────────────────────────────────────
+usage() {
+    local s="${SELF##*/}"
+    if [[ $ACTIVE_LANG == pt ]]; then
+        cat_lines \
+"${C_BOLD}$APP_NAME $VERSION${C_RESET} - gerenciador de bateria para window managers" "" \
+"${C_BOLD}USO${C_RESET}  $s [opções] [comando]     (sem comando = start)" "" \
+"${C_BOLD}COMANDOS${C_RESET}" \
+"  start              inicia em segundo plano" \
+"  stop | restart     para ou reinicia o daemon" \
+"  run                executa em primeiro plano (depuração)" \
+"  reload             relê o arquivo de configuração" \
+"  status             painel (--short ou --json para barras)" \
+"  tui                interface interativa (gum)" \
+"  pause [MIN]        pausa avisos e ações (padrão 30)" \
+"  resume             retoma" \
+"  config show|get|set|reset|edit|path" \
+"  test               envia notificações de teste" \
+"  check              lista as dependências" \
+"  autostart          mostra como iniciar junto com o seu WM" \
+"  log [N]            últimas N linhas do log" \
+"  help | version" "" \
+"${C_BOLD}OPÇÕES${C_RESET}" \
+"  -w, --warn N         avisar abaixo de N% (30)" \
+"  -c, --critical N     ação abaixo de N% (15; 0 desativa)" \
+"  -f, --floor N        piso que ignora pausa e bloqueios (5)" \
+"  -a, --action A       ${ACTIONS//|/ | }" \
+"  -C, --command CMD    comando para a ação 'command'" \
+"  -g, --grace S        carência antes da ação (15)" \
+"  -i, --interval S     intervalo de verificação (20)" \
+"  -r, --repeat S       repetição do aviso (60; 0 = uma vez)" \
+"  -b, --blockers LISTA processos que adiam a ação" \
+"      --brightness N   reduz o brilho para N% na bateria fraca" \
+"      --profile P      none | power-saver | balanced | performance" \
+"      --full N         avisa ao carregar até N%" \
+"      --sound, --no-sound, --plug-events, --no-plug-events" \
+"  -s, --save           grava as opções no arquivo de configuração" \
+"  -n, --dry-run        simula: nunca executa a ação de energia" \
+"      --config ARQ     usa outro arquivo de configuração" \
+"      --lang pt|en     força o idioma" "" \
+"${C_BOLD}EXEMPLOS${C_RESET}" \
+"  $s                          # padrões 30% / 15%" \
+"  $s -w 40 -c 20 -a suspend start" \
+"  $s -w 35 --save restart" \
+"  $s -n -w 99 -c 98 run        # ensaio sem desligar (fora da tomada)"
+    else
+        cat_lines \
+"${C_BOLD}$APP_NAME $VERSION${C_RESET} - battery manager for window managers" "" \
+"${C_BOLD}USAGE${C_RESET}  $s [options] [command]     (no command = start)" "" \
+"${C_BOLD}COMMANDS${C_RESET}" \
+"  start              start in background" \
+"  stop | restart     stop or restart the daemon" \
+"  run                run in foreground (debugging)" \
+"  reload             re-read the configuration file" \
+"  status             dashboard (--short or --json for bars)" \
+"  tui                interactive interface (gum)" \
+"  pause [MIN]        pause warnings and actions (default 30)" \
+"  resume             resume" \
+"  config show|get|set|reset|edit|path" \
+"  test               send test notifications" \
+"  check              list dependencies" \
+"  autostart          show how to start with your WM" \
+"  log [N]            last N log lines" \
+"  help | version" "" \
+"${C_BOLD}OPTIONS${C_RESET}" \
+"  -w, --warn N         warn below N% (30)" \
+"  -c, --critical N     act below N% (15; 0 disables)" \
+"  -f, --floor N        floor that ignores pause and blockers (5)" \
+"  -a, --action A       ${ACTIONS//|/ | }" \
+"  -C, --command CMD    command for the 'command' action" \
+"  -g, --grace S        grace period before the action (15)" \
+"  -i, --interval S     check interval (20)" \
+"  -r, --repeat S       warning repeat (60; 0 = once)" \
+"  -b, --blockers LIST  processes that postpone the action" \
+"      --brightness N   dim to N% on low battery" \
+"      --profile P      none | power-saver | balanced | performance" \
+"      --full N         notify when charged up to N%" \
+"      --sound, --no-sound, --plug-events, --no-plug-events" \
+"  -s, --save           write the options to the configuration file" \
+"  -n, --dry-run        simulate: never run the power action" \
+"      --config FILE    use another configuration file" \
+"      --lang pt|en     force the language" "" \
+"${C_BOLD}EXAMPLES${C_RESET}" \
+"  $s                          # defaults 30% / 15%" \
+"  $s -w 40 -c 20 -a suspend start" \
+"  $s -w 35 --save restart" \
+"  $s -n -w 99 -c 98 run        # rehearsal, no shutdown (unplugged)"
+    fi
+}
+
+CONFIG_OPT=""
+SAVE=false
+STATUS_FORMAT=full
+COMMAND=""
+ARGS=()
+
+set_override() {
+    valid_value "$1" "$2" || die e_bad_value "$3" "$2" "$(type_hint "$1")"
+    OVR[$1]="$REPLY"
+}
+
+parse_args() {
+    local opt val has_val key
+    local -A FLAG=(
+        [-w]=WARN_LEVEL [--warn]=WARN_LEVEL [-c]=CRITICAL_LEVEL [--critical]=CRITICAL_LEVEL
+        [-f]=HARD_FLOOR [--floor]=HARD_FLOOR [-a]=CRITICAL_ACTION [--action]=CRITICAL_ACTION
+        [-C]=CUSTOM_COMMAND [--command]=CUSTOM_COMMAND [-g]=GRACE_SECONDS [--grace]=GRACE_SECONDS
+        [-i]=CHECK_INTERVAL [--interval]=CHECK_INTERVAL [-r]=WARN_REPEAT_SECONDS
+        [--repeat]=WARN_REPEAT_SECONDS [-b]=BLOCKING_PROCESSES [--blockers]=BLOCKING_PROCESSES
+        [--brightness]=BRIGHTNESS_ON_WARN [--profile]=POWER_PROFILE_ON_WARN [--full]=FULL_LEVEL
+    )
+    while (( $# )); do
+        opt="$1" val="" has_val=false
+        shift
+        if [[ "$opt" == --*=* ]]; then
+            val="${opt#*=}" opt="${opt%%=*}" has_val=true
+        fi
+        # Positional values after "config set KEY" may look like anything.
+        if [[ $opt == -- ]]; then
+            ARGS+=("$@"); break
+        fi
+
+        if [[ "$opt" == -?* && -n "${FLAG[$opt]:-}" ]] || [[ "$opt" == --config || "$opt" == --lang ]]; then
+            if [[ $has_val == false ]]; then
+                (( $# )) || die e_need_value "$opt"
+                val="$1"
+                shift
+            fi
+            case "$opt" in
+                --config)
+                    [[ -n "$val" ]] || die e_need_value "$opt"
+                    [[ "$val" == /* ]] || val="$PWD/$val"
+                    CONFIG_OPT="$val" CONFIG_FILE="$val" CONFIG_DIR="${val%/*}"
+                    ORIGINAL_OPTS+=(--config "$val") ;;
+                --lang)
+                    [[ "$val" == pt || "$val" == en ]] || die e_bad_value --lang "$val" "pt|en"
+                    CLI_LANG="$val"
+                    load_messages "$val"
+                    ORIGINAL_OPTS+=(--lang "$val") ;;
+                *)
+                    key="${FLAG[$opt]}"
+                    set_override "$key" "$val" "$opt"
+                    ORIGINAL_OPTS+=("$opt" "$val") ;;
+            esac
+            continue
+        fi
+
+        case "$opt" in
+            --sound) set_override SOUND_ENABLED true "$opt"; ORIGINAL_OPTS+=("$opt") ;;
+            --no-sound) set_override SOUND_ENABLED false "$opt"; ORIGINAL_OPTS+=("$opt") ;;
+            --plug-events) set_override NOTIFY_PLUG_EVENTS true "$opt"; ORIGINAL_OPTS+=("$opt") ;;
+            --no-plug-events) set_override NOTIFY_PLUG_EVENTS false "$opt"; ORIGINAL_OPTS+=("$opt") ;;
+            -n|--dry-run) DRY_RUN=true; ORIGINAL_OPTS+=("$opt") ;;
+            -s|--save) SAVE=true ;;
+            --json) STATUS_FORMAT=json ;;
+            --short) STATUS_FORMAT=short ;;
+            -h|--help) COMMAND=help ;;
+            -V|--version) COMMAND=version ;;
+            -*) die e_unknown_opt "$opt" ;;
+            *)
+                if [[ -z "$COMMAND" ]]; then COMMAND="$opt"; else ARGS+=("$opt"); fi ;;
+        esac
+    done
+    COMMAND="${COMMAND:-start}"
+}
+
+config_command() {
+    local sub="${ARGS[0]:-show}" key="${ARGS[1]:-}" k
+    case "$sub" in
+        show) load_config; for k in "${KEYS[@]}"; do printf '%s=%s\n' "$k" "${CFG[$k]}"; done ;;
+        path) printf '%s\n' "$CONFIG_FILE" ;;
+        get)
+            [[ -n "$key" && -n "${TYPE[${key:-_}]:-}" ]] || die e_unknown_key "$key"
+            load_config; printf '%s\n' "${CFG[$key]}" ;;
+        set)
+            (( ${#ARGS[@]} == 3 )) || die e_usage_config
+            [[ "$key" =~ ^[A-Z_]+$ && -n "${TYPE[$key]:-}" ]] || die e_unknown_key "$key"
+            load_config file
+            valid_value "$key" "${ARGS[2]}" || die e_bad_value "$key" "${ARGS[2]}" "$(type_hint "$key")"
+            CFG[$key]="$REPLY"
+            check_consistency || exit 1
+            write_config || exit 1
+            apply_language
+            ok saved "$CONFIG_FILE"
+            if command -v flock >/dev/null && daemon_running; then reload_daemon; fi ;;
+        reset)
+            load_config file
+            for k in "${KEYS[@]}"; do CFG[$k]="${DEFAULT[$k]}"; done
+            write_config || exit 1
+            ok reset_done
+            if command -v flock >/dev/null && daemon_running; then reload_daemon; fi ;;
+        edit)
+            load_config file
+            [[ -f "$CONFIG_FILE" ]] || write_config || exit 1
+            local editor=()
+            read -ra editor <<<"${VISUAL:-${EDITOR:-vi}}"
+            command -v "${editor[0]}" >/dev/null || die e_dep_line "${editor[0]}" "${editor[0]}"
+            "${editor[@]}" "$CONFIG_FILE"
+            load_config file
+            check_consistency || exit 1
+            if command -v flock >/dev/null && daemon_running; then reload_daemon; fi ;;
+        *) die e_usage_config ;;
+    esac
+}
+
+main() {
+    parse_args "$@"
+
+    case "$COMMAND" in
+        config) config_command; return ;;
+    esac
+    load_config
+
+    case "$COMMAND" in
+        help) usage; return ;;
+        version) printf '%s %s\n' "$APP_NAME" "$VERSION"; return ;;
+        check) show_deps; return ;;
+        autostart) show_autostart; return ;;
+    esac
+
+    if [[ $SAVE == true ]]; then
+        local key
+        load_config file
+        for key in "${!OVR[@]}"; do CFG[$key]="${OVR[$key]}"; done
+        apply_language
+        check_consistency || exit 1
+        write_config || exit 1
+        ok saved "$CONFIG_FILE"
+        # A running daemon must be replaced so that the new values apply.
+        if [[ $COMMAND == start ]] && command -v flock >/dev/null && daemon_running; then
+            COMMAND=restart
+        fi
+    fi
+
+    # Every command below relies on flock for daemon detection.
+    case "$COMMAND" in
+        stop|status|pause|resume|reload|log)
+            command -v flock >/dev/null || require_deps ;;
+    esac
+
+    case "$COMMAND" in
+        start) start_daemon ;;
+        run) preflight; run_daemon foreground ;;
+        __daemon) preflight; run_daemon background ;;
+        stop) stop_daemon ;;
+        restart) preflight; stop_daemon && start_daemon ;;
+        reload) reload_daemon ;;
+        status)
+            case "$STATUS_FORMAT" in
+                json) show_status_json ;;
+                short) show_status_short ;;
+                *) show_status ;;
+            esac ;;
+        tui) run_tui ;;
+        pause) pause_daemon "${ARGS[0]:-30}" ;;
+        resume) resume_daemon ;;
+        test) test_notifications ;;
+        log|logs)
+            [[ "${ARGS[0]:-30}" =~ ^[0-9]{1,6}$ ]] || die e_bad_value log "${ARGS[0]}" "1-999999"
+            tail_log "$((10#${ARGS[0]:-30}))" ;;
+        *) error e_unknown_cmd "$COMMAND"; usage >&2; exit 1 ;;
+    esac
+}
+
+main "$@"

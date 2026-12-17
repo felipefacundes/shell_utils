@@ -339,6 +339,10 @@ wm_wayland() {
     #export MOZ_USE_XINPUT2=1
     # Set session type to Wayland for proper detection
     export XDG_SESSION_TYPE=wayland 
+    # Running from a text console: a stale DISPLAY/WAYLAND_DISPLAY inherited from
+    # a previous session makes wlroots compositors (e.g. sway) try a nested
+    # X11/Wayland backend and fail with "Unable to create backend"
+    unset DISPLAY WAYLAND_DISPLAY
     # Uncomment for DBus session socket (alternative DBus setup)
     #/usr/bin/dbus-daemon --session --address=unix:path=/tmp/dbus-session-socket &
     #export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session-socket
@@ -366,8 +370,8 @@ wm_wayland() {
         # Start Hyprland with Vulkan renderer and log output
         env WLR_RENDERER=vulkan start-hyprland "$@" | tee -a "${wms_logs_dir}"/"${wm_wayland}_$(date +'%d-%m-%Y - %T')".log 
     elif [[ "$wm_wayland" == "sway" ]]; then
-        # Start Sway with Vulkan renderer and unsupported GPU flag
-        env WLR_RENDERER=vulkan sway --unsupported-gpu "$@" | tee -a "${wms_logs_dir}"/"${wm_wayland}_$(date +'%d-%m-%Y - %T')".log 
+        # Start Sway like a display manager does: default (GLES2) renderer, no forced backend
+        sway --unsupported-gpu "$@" | tee -a "${wms_logs_dir}"/"${wm_wayland}_$(date +'%d-%m-%Y - %T')".log 
     else
         # Start other Wayland WMs with Vulkan renderer
         env WLR_RENDERER=vulkan "${cmd[@]}" "$@" | tee -a "${wms_logs_dir}"/"${wm_wayland}_$(date +'%d-%m-%Y - %T')".log 

@@ -2,7 +2,7 @@ zsh_history=~/.zsh_history
 bash_history=~/.bash_history
 shell_utils=~/.shell_utils
 shell_utils_users=~/.local/share/shell_utils
-shell_utils_configs=~/.shell_utils_configs
+shell_utils_configs=~/.config/shell_utils
 
 # DEBUG log on/off
 # exec 2>/tmp/shell_utils_debug
@@ -72,6 +72,34 @@ clone_shell_utils() {
 }
 
 clone_shell_utils || { return 1 2>/dev/null || exit 1; }
+
+# Backward compatibility: migrate legacy config directory
+old_config="$HOME/.shell_utils_configs"
+if [ -d "$old_config" ] && [ "$old_config" != "$shell_utils_configs" ]; then
+    echo "Migrating legacy config from $old_config to $shell_utils_configs ..."
+
+    # Ensure destination exists
+    mkdir -p "$shell_utils_configs"
+
+    # Copy everything, including hidden files, without overwriting existing ones
+    if cp -an "$old_config"/. "$shell_utils_configs"/ 2>/dev/null; then
+        # Update shell rc files that still reference the old path
+        for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile" \
+                  "$HOME/.config/fish/config.fish"; do
+            if [ -f "$rc" ] && grep -q '\.shell_utils_configs' "$rc" 2>/dev/null; then
+                cp -p "$rc" "$rc.bak.$(date +%Y%m%d%H%M%S)"
+                sed -i 's|\.shell_utils_configs|.config/shell_utils|g' "$rc"
+                echo "Updated $rc (backup saved)"
+            fi
+        done
+
+        # Mark the old directory as migrated instead of deleting it
+        mv "$old_config" "${old_config}.migrated"
+        echo "Legacy config migrated. Old directory renamed to ${old_config}.migrated"
+    else
+        echo "Warning: failed to migrate legacy config; leaving $old_config untouched." >&2
+    fi
+fi
 
 # Path to your shell_utils configs
 if [ ! -d "$shell_utils_configs" ]; then
@@ -157,7 +185,7 @@ fi
 # sourced script can define its own localized MESSAGES array without
 # colliding with this one.
 unset -f sourced load_path 2>/dev/null
-unset shell_utils shell_utils_users shell_utils_configs lang_lc MESSAGES 2>/dev/null
+unset shell_utils shell_utils_users shell_utils_configs lang_lc old_config MESSAGES 2>/dev/null
 ########################################
 
 #shellcheck source=/dev/null

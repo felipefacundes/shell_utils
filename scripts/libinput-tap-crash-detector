@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# License: GPLv3
+# Credits: Felipe Facundes
+# =============================================================================
+# libinput-tap-crash-detector.sh
+#
+# Detecta crashes do libinput no estado de "tap" do touchpad e relata
+# (stdout + log + notify-send).
+#
+# O crash alvo é a assertiva:
+#   ../libinput/src/evdev-mt-touchpad-tap.c:1367: tp_tap_handle_state:
+#   Assertion `tp->tap.nfingers_down <= tp->nfingers_down' failed.
+#
+# Ela derruba (SIGABRT) compositores como sway e Hyprland porque ambos usam
+# libinput. Bug observado com libinput 1.33.0-1 em 2026-12-15.
+#
+# Uso:
+#   libinput-tap-crash-detector.sh [--since "<quando>"] [--all] [--no-notify]
+#
+#   --since <quando>  Janela do coredumpctl (padrão: "today").
+#                     Ex.: --since "2026-12-15 14:00"  |  --since yesterday
+#   --all             Ignora o histórico de crashes já vistos (reenvia tudo).
+#   --no-notify       Não chama notify-send.
+#   -h, --help        Mostra esta ajuda.
+#
+# Variáveis de ambiente:
+#   SINCE   mesma função de --since        (padrão: today)
+#   NOTIFY  0 desliga o notify-send        (padrão: 1)
+#   LOG     arquivo de log                (padrão: <dir do script>/libinput-tap-watch.log)
+#
+# Agendamento (opcional) - systemd user timer a cada 5 min:
+#   ~/.config/systemd/user/libinput-tap-watch.service:
+#     [Service]
+#     ExecStart=%h/.local/bin/libinput-tap-crash-detector.sh
+#   ~/.config/systemd/user/libinput-tap-watch.timer:
+#     [Timer]
+#     OnBootSec=2min
+#     OnUnitActiveSec=5min
+#     [Install]
+#     WantedBy=timers.target
+#   systemctl --user enable --now libinput-tap-watch.timer
+# =============================================================================
+set -u -o pipefail
+
+APP="libinput-tap-crash-detector"
+SELF="$(readlink -f "$0")"
+SCRIPT_DIR="$(dirname "$SELF")"
+
+SINCE="${SINCE:-today}"
+NOTIFY="${NOTIFY:-1}"
+LOG="${LOG:-$SCRIPT_DIR/libinput-tap-watch.log}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/libinput-tap-watch"
+SEEN_FILE="$STATE_DIR/seen"
+FORCE_ALL=0
+
+usage() {
+    awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$SELF"
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --since)     SINCE="${2:-today}"; shift 2 ;;
+        --since=*)   SINCE="${1#*=}";     shift ;;
+        --no-notify) NOTIFY=0;           shift ;;
+        --all)       FORCE_ALL=1;        shift ;;
+        -h|--help)   usage; exit 0 ;;
+        *) echo "Opção desconhecida: $1 (use --help)" >&2; exit 2 ;;
+    esac
+done
+
+mkdir -p "$STATE_DIR" || exit 1
+touch "$SEEN_FILE" || exit 1
+: >>"$LOG" 2>/dev/null || LOG=/dev/null
+
+log() { printf '%s [%s] %s\n' "$(date '+%F %T')" "$$" "$*" >>"$LOG"; }
+say() { printf '%s\n' "$*"; log "$*"; }
+
+command -v coredumpctl >/dev/null 2>&1 || {
+    say "ERRO: coredumpctl não encontrado (systemd não instalado?)."
+    exit 1
+}
+
+# ---------------------------------------------------------------------------
+# Coleta de coredumps desde $SINCE
+# Saída TSV: <chave>  <quando(epoch us|texto)>  <pid>  <exe>  <sig>  <corefile>
+# ---------------------------------------------------------------------------
+collect_entries() {
+    if command -v jq >/dev/null 2>&1 &&
+       coredumpctl --no-pager --json=short list --since "$SINCE" >/dev/null 2>&1; then
+        coredumpctl --no-pager --json=short list --since "$SINCE" 2>/dev/null |
+        jq -r '.[] | [ (.time|tostring), .pid, .exe, .sig, .corefile ] | @tsv' |
+        while IFS=$'\t' read -r t pid exe sig core; do
+            printf '%s\t%s\t%s\t%s\t%s\n' "$t:$pid" "$t" "$pid" "$exe" "$sig|$core"
+        done
+    else
+        # fallback: saída texto do coredumpctl
+        coredumpctl --no-pager --no-legend list --since "$SINCE" 2>/dev/null |
+        awk 'NF >= 10 {
+            # "Tue 2026-12-15 15:33:49 -03  PID UID GID SIG COREFILE EXE SIZE"
+            when = $2 " " $3;
+            printf "%s:%s\t%s\t%s\t%s\t%s|%s\n",
+                   when, $5, when, $5, $(NF-1), $8, $9;
+        }'
+    fi
+}
+
+fmt_time() {
+    local t="$1"
+    if [[ "$t" =~ ^[0-9]+$ ]]; then
+        date -d "@$(( t / 1000000 ))" '+%F %T %Z' 2>/dev/null || printf '%s' "$t"
+    else
+        printf '%s' "$t"
+    fi
+}
+
+libinput_version() {
+    pacman -Q libinput 2>/dev/null || printf 'libinput (versão desconhecida)'
+}
+
+# Retorna pistas se o tap-to-click estiver habilitado (a mitigação desfeita).
+tap_hints() {
+    local hints=""
+    if grep -Eq '^[[:space:]]*tap[[:space:]]+enabled' \
+            "$HOME/.config/sway/config" 2>/dev/null; then
+        hints="sway: tap enabled"
+    fi
+    if grep -rEq 'tap[-_]to[-_]click[[:space:]]*=[[:space:]]*true' \
+            "$HOME/.config/hypr" 2>/dev/null; then
+        hints="${hints:+$hints; }hypr: tap-to-click = true"
+    fi
+    printf '%s' "$hints"
+}
+
+notify() {
+    local title="$1" body="$2"
+    [ "$NOTIFY" -eq 0 ] && return 0
+    if ! command -v notify-send >/dev/null 2>&1; then
+        log "notify-send indisponível; notificação ignorada"
+        return 0
+    fi
+    if ! notify-send --urgency=critical --app-name="$APP" \
+            --icon=input-touchpad "$title" "$body" 2>>"$LOG"; then
+        log "notify-send falhou (sem daemon de notificação na sessão?)"
+    fi
+}
+
+# Extrai a assertiva exata do core dump, quando ele está acessível.
+assert_from_core() {
+    local pid="$1" tmp line=""
+    tmp="$(mktemp "${TMPDIR:-/tmp}/libinput-tap-core.XXXXXX")" || return 0
+    if coredumpctl dump "$pid" -o "$tmp" >/dev/null 2>&1; then
+        line="$(strings "$tmp" 2>/dev/null |
+                grep -m1 'evdev-mt-touchpad-tap\.c' || true)"
+    fi
+    rm -f "$tmp"
+    printf '%s' "$line"
+}
+
+# ---------------------------------------------------------------------------
+# Varredura
+# ---------------------------------------------------------------------------
+total=0
+found=0
+li_ver="$(libinput_version)"
+
+while IFS=$'\t' read -r key when pid exe sig_core; do
+    [ -n "${pid:-}" ] || continue
+    total=$((total + 1))
+
+    sig="${sig_core%%|*}"
+    core="${sig_core#*|}"
+    case "$sig" in
+        6|SIGABRT) ;;   # só nos interessa abort
+        *) continue ;;
+    esac
+
+    if [ "$FORCE_ALL" -eq 0 ] && grep -qxF "$key" "$SEEN_FILE"; then
+        continue
+    fi
+
+    info="$(coredumpctl --no-pager info "$pid" 2>/dev/null || true)"
+    if ! printf '%s\n' "$info" | grep -q 'libinput' ||
+       ! printf '%s\n' "$info" | grep -q '__assert_fail'; then
+        printf '%s\n' "$key" >>"$SEEN_FILE"
+        continue
+    fi
+
+    assert_line=""
+    case "$core" in
+        present|accessible|truncated) assert_line="$(assert_from_core "$pid")" ;;
+    esac
+    [ -n "$assert_line" ] || assert_line="assert no estado de tap do touchpad (libinput)"
+
+    when_h="$(fmt_time "$when")"
+    report="Crash do libinput (tap do touchpad) detectado:
+  - Quando    : $when_h
+  - Programa  : $exe (PID $pid)
+  - Assertiva : $assert_line
+  - libinput  : $li_ver"
+
+    hints="$(tap_hints)"
+    [ -n "$hints" ] && report="$report
+  - Atenção   : tap-to-click habilitado ($hints) - a mitigação foi desfeita?"
+
+    say "$report"
+    notify "Crash no libinput (touchpad/tap)" \
+           "$(basename "$exe") (PID $pid) abortou em $when_h
+libinput: ${li_ver#libinput }
+${assert_line:0:160}"
+
+    printf '%s\n' "$key" >>"$SEEN_FILE"
+    found=$((found + 1))
+done < <(collect_entries)
+
+# mantém o histórico enxuto
+if [ -s "$SEEN_FILE" ]; then
+    tail -n 500 "$SEEN_FILE" >"$SEEN_FILE.tmp" && mv "$SEEN_FILE.tmp" "$SEEN_FILE"
+fi
+
+if [ "$found" -eq 0 ]; then
+    say "Nenhum crash novo do libinput/tap (janela: $SINCE; entradas analisadas: $total)."
+else
+    say "Resumo: $found crash(es) do libinput/tap relatado(s) (janela: $SINCE; entradas analisadas: $total)."
+fi
+
+exit 0

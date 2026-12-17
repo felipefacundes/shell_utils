@@ -20,19 +20,19 @@ INSTALLATION:
 
 CONFIGURATION:
     The system uses a configuration file at:
-    ~/.shell_utils_configs/shell_utils_notifications.conf
+    ~/.config/shell_utils/shell_utils_notifications.conf
 
     To ENABLE sound:
-        echo 'set BEEP 1' | tee ~/.shell_utils_configs/shell_utils_notifications.conf
+        echo 'set BEEP 1' | tee ~/.config/shell_utils/shell_utils_notifications.conf
 
     To DISABLE sound:
-        echo 'set BEEP 0' | tee ~/.shell_utils_configs/shell_utils_notifications.conf
+        echo 'set BEEP 0' | tee ~/.config/shell_utils/shell_utils_notifications.conf
 
     To ENABLE notifications:
-        echo 'set NOTIFY 1' | tee -a ~/.shell_utils_configs/shell_utils_notifications.conf
+        echo 'set NOTIFY 1' | tee -a ~/.config/shell_utils/shell_utils_notifications.conf
 
     To DISABLE notifications:
-        echo 'set NOTIFY 0' | tee -a ~/.shell_utils_configs/shell_utils_notifications.conf
+        echo 'set NOTIFY 0' | tee -a ~/.config/shell_utils/shell_utils_notifications.conf
 
 FEATURES:
     - Creates a 'beep_sound' function to play sound in background
@@ -48,7 +48,7 @@ CREATED FUNCTION:
     beep_sound - Executes the sound script in background without output
 
 FILES:
-    ~/.shell_utils_configs/shell_utils_notifications.conf - Configuration
+    ~/.config/shell_utils/shell_utils_notifications.conf - Configuration
     ~/.shell_utils/scripts/beep-sound - Main sound script
 
 USAGE EXAMPLES:
@@ -70,7 +70,7 @@ NOTES:
     - The system respects persistent configuration in the .conf file
 "
 
-set -g CONFIG_DIR "$HOME/.shell_utils_configs"
+set -g CONFIG_DIR "$HOME/.config/shell_utils"
 set -g CONFIG_FILE "$CONFIG_DIR/shell_utils_notifications.fish_conf"
 
 function beep_sound --description "Play beep sound silently"
@@ -124,7 +124,7 @@ function fish_postexec --on-event fish_postexec
 end
 
 function beep_toggle
-	set -l conf_file ~/.shell_utils_configs/shell_utils_notifications.conf
+	set -l conf_file ~/.config/shell_utils/shell_utils_notifications.conf
     if test "$BEEP" = "0"
         set BEEP 1
         echo -e "🗹 BEEP temporarily set to: $BEEP\n💡 For persistent setting, edit BEEP in: $conf_file"
@@ -135,7 +135,7 @@ function beep_toggle
 end
 
 function notify_toggle
-	set -l conf_file ~/.shell_utils_configs/shell_utils_notifications.conf
+	set -l conf_file ~/.config/shell_utils/shell_utils_notifications.conf
     if test "$NOTIFY" = "0"
         set NOTIFY 1
         echo -e "🗹 NOTIFY temporarily set to: $NOTIFY\n💡 For persistent setting, edit NOTIFY in: $conf_file"

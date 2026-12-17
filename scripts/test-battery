@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# License: GPLv3
+# Credits: Felipe Facundes
+
+# shellcheck disable=SC2034
+# Test suite: fake battery in a temp dir + fake notify-send/systemctl. Nothing is powered off.
+set -u
+S="$(cd "$(dirname "$0")" && pwd)/simple-battery-manager"
+T="$(mktemp -d)"; PASS=0; FAIL=0
+export HOME="$T/home" XDG_CONFIG_HOME="$T/cfg" XDG_STATE_HOME="$T/state" XDG_RUNTIME_DIR="$T/run"
+export BG_SYSFS_PATH="$T/sys" LANG=pt_BR.UTF-8 CALLS="$T/calls"
+unset LC_ALL LC_MESSAGES DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS 2>/dev/null
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$T/bin" "$T/sys/BAT0" "$T/sys/AC"
+fake() { printf '#!/bin/bash\n%s\n' "$2" > "$T/bin/$1"; chmod +x "$T/bin/$1"; }
+fake notify-send 'echo "notify $*" | tr "\n" " " >> "$CALLS"; echo >> "$CALLS"'
+fake systemctl 'echo "systemctl $*" >> "$CALLS"; [[ -n ${FAIL_SUSPEND:-} && $* == *suspend* ]] && exit 1; exit 0'
+fake loginctl 'echo "loginctl $*" >> "$CALLS"; [[ -n ${FAIL_SUSPEND:-} && $* == *suspend* ]] && exit 1; exit 0'
+fake brightnessctl 'echo "brightnessctl $*" >> "$CALLS"; [[ $1 == -m ]] && echo "x,backlight,800,80%,1000"; exit 0'
+fake powerprofilesctl 'echo "ppctl $*" >> "$CALLS"; [[ $1 == get ]] && echo balanced; exit 0'
+export PATH="$T/bin:$PATH"
+
+bat() { # percent status [ac]
+    echo Battery > "$T/sys/BAT0/type"; echo "$1" > "$T/sys/BAT0/capacity"; echo "$2" > "$T/sys/BAT0/status"
+    echo Mains > "$T/sys/AC/type"; echo "${3:-$([[ $2 == Discharging ]] && echo 0 || echo 1)}" > "$T/sys/AC/online"
+}
+reset() { "$S" stop >/dev/null 2>&1; : > "$CALLS"; rm -rf "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR/battery-guard"; }
+go() { "$S" -i 1 -g 2 "$@" start >/dev/null; }
+check() { if eval "$2"; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1"; sed 's/^/       /' "$CALLS"; fi; }
+called() { grep -q -- "$1" "$CALLS"; }
+logf="$XDG_STATE_HOME/battery-guard/battery-guard.log"
+trap '"$S" stop >/dev/null 2>&1; kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
+
+echo "Thresholds"
+for p in 80 30; do reset; bat $p Discharging; go; sleep 2; check "$p% no alert" '! called notify'; done
+for p in 29 15; do reset; bat $p Discharging; go; sleep 4; check "$p% warns only" 'called "fora da tomada" && ! called systemctl'; done
+reset; bat 14 Discharging; go; sleep 5; check "14% powers off after grace" 'called "Bateria crítica" && called "poweroff"'
+sleep 2; check "cooldown: action runs once" '[[ $(grep -c "^systemctl" "$CALLS") == 1 ]]'
+reset; bat 10 Charging; go; sleep 3; check "charging: nothing happens" '! called notify && ! called systemctl'
+reset; bat 10 "Not charging" 1; go; sleep 3; check "not charging on AC: nothing" '! called systemctl'
+reset; bat 10 Unknown 0; go; sleep 5; check "unknown status without AC = discharging" 'called poweroff'
+
+echo "Safety"
+reset; bat 14 Discharging; "$S" -i 1 -g 6 start >/dev/null; sleep 2; bat 14 Charging; sleep 6
+check "plugging during grace cancels" 'called "Ação cancelada" && ! called systemctl'
+cp "$(command -v sleep)" "$T/pacman"; "$T/pacman" 60 & P=$!
+reset; bat 12 Discharging; go; sleep 4; check "package manager postpones" 'called "Ação adiada" && ! called systemctl'
+bat 5 Discharging; sleep 5; check "floor 5% ignores blocker" 'called poweroff'
+kill $P; wait $P 2>/dev/null
+reset; bat 12 Discharging; "$S" pause 10 >/dev/null; go; sleep 4; check "pause silences" '! called notify && ! called systemctl'
+"$S" resume >/dev/null; sleep 5; check "resume acts again" 'called poweroff'
+reset; bat 4 Discharging; "$S" pause 10 >/dev/null; go; sleep 5; check "floor ignores pause" 'called poweroff'
+reset; bat 3 Discharging; go -c 0; sleep 4; check "critical 0 disables action" '! called systemctl'
+reset; bat 10 Discharging; go -n; sleep 5; check "dry-run never acts" '! called systemctl && grep -q "dry-run" "$logf"'
+
+echo "Actions"
+reset; bat 10 Discharging; go -a suspend; sleep 5; check "suspend" 'called "no-ask-password suspend" && ! called poweroff'
+reset; bat 10 Discharging; FAIL_SUSPEND=1 go -a suspend; sleep 5; check "failed suspend falls back to poweroff" 'called poweroff'
+reset; bat 10 Discharging; go -a lock; sleep 5; check "lock" 'called "lock-session"'
+reset; bat 10 Discharging; go -a command -C "touch '$T/ran'"; sleep 5; check "custom command" '[[ -e $T/ran ]]'
+reset; bat 10 Discharging; go -a notify; sleep 3; check "notify only" 'called "imediatamente" && ! called systemctl'
+
+echo "Saving, events"
+reset; bat 25 Discharging; go --brightness 30 --profile power-saver; sleep 2
+check "dims and sets profile" 'called "set 30%" && called "ppctl set power-saver"'
+bat 26 Charging; sleep 3; check "restores on plug" 'called "set 800" && called "ppctl set balanced"'
+reset; bat 90 Charging; go --full 80 --plug-events; sleep 2; check "full level notice once" '[[ $(grep -c "Carga suficiente" "$CALLS") == 1 ]]'
+bat 90 Discharging; sleep 3; check "unplug event" 'called "Fora da tomada"'
+
+echo "Daemon control"
+reset; bat 80 Discharging; go; out="$("$S" start)"; check "single instance" '[[ $out == *"já está em execução"* ]]'
+"$S" status >/dev/null; check "status exit 0 running" "[[ $? == 0 ]]"
+check "lock not inherited by sleep" '"$S" stop >/dev/null && ! "$S" status >/dev/null'
+reset; bat 35 Discharging; "$S" -i 1 start >/dev/null; sleep 2; check "35% silent by default" '! called notify'
+"$S" config set WARN_LEVEL 40 >/dev/null; sleep 3; check "config set reloads daemon" 'called "fora da tomada"'
+printf 'WARN_LEVEL=5\n' > "$XDG_CONFIG_HOME/battery-guard/config"; "$S" reload >/dev/null; sleep 2
+check "invalid reload keeps previous config" 'called "configuração anterior" && "$S" status >/dev/null'
+
+echo "Config and arguments"
+reset; bat 80 Discharging
+"$S" -w 10 start >/dev/null 2>&1; check "warn<=critical rejected" "[[ $? == 1 ]]"
+"$S" -w abc start >/dev/null 2>&1; check "bad number rejected" "[[ $? == 1 ]]"
+"$S" --action=explode start >/dev/null 2>&1; check "bad action rejected" "[[ $? == 1 ]]"
+"$S" -w >/dev/null 2>&1; check "missing value rejected" "[[ $? == 1 ]]"
+"$S" -a command start >/dev/null 2>&1; check "command action needs command" "[[ $? == 1 ]]"
+"$S" --warn=45 --save config show >/dev/null 2>&1
+"$S" -w 045 -s status >/dev/null 2>&1; check "--save persists (leading zero ok)" '[[ $("$S" config get WARN_LEVEL) == 45 ]]'
+"$S" config set CRITICAL_LEVEL 90 >/dev/null 2>&1; check "config set validates relation" '[[ $("$S" config get CRITICAL_LEVEL) == 15 ]]'
+printf 'ICON=$(touch %s/pwned)\nWARN_LEVEL="50"\nJUNK\nFOO=1\n' "$T" > "$XDG_CONFIG_HOME/battery-guard/config"
+v="$("$S" config get WARN_LEVEL 2>/dev/null)"; check "config is never executed; bad lines skipped" '[[ ! -e $T/pwned && $v == 50 ]]'
+
+echo "Battery reading"
+reset; bat 80 Discharging
+mkdir -p "$T/sys/mouse"; echo Battery > "$T/sys/mouse/type"; echo Device > "$T/sys/mouse/scope"; echo 2 > "$T/sys/mouse/capacity"
+check "peripheral battery ignored" '[[ $("$S" status --short) == "80% descarregando" ]]'
+mkdir -p "$T/sys/BAT1"; echo Battery > "$T/sys/BAT1/type"; echo Unknown > "$T/sys/BAT1/status"
+for b in "BAT0 30000000 40000000" "BAT1 1000000 10000000"; do read -r n now full <<<"$b"
+  echo $now > "$T/sys/$n/energy_now"; echo $full > "$T/sys/$n/energy_full"; echo 50000000 > "$T/sys/$n/energy_full_design"; done
+echo 10000000 > "$T/sys/BAT0/power_now"
+json="$("$S" status --json)"; check "two batteries weighted + time" '[[ $json == *"\"percentage\":62"* && $json == *"\"minutes\":186"* ]]'
+check "valid JSON" 'python3 -c "import json,sys;json.loads(sys.argv[1])" "$json"'
+rm -rf "$T/sys/BAT0" "$T/sys/BAT1"; : > "$CALLS"
+"$S" start >/dev/null 2>&1; check "no battery: exit 1 + notification" "[[ $? == 1 ]] && called 'nenhuma bateria'"
+mkdir -p "$T/sys/BAT0"
+
+echo "Dependencies and language"
+reset; bat 80 Discharging
+mkdir -p "$T/min"; for c in bash readlink mkdir mv sleep timeout setsid tr rm; do ln -sf "$(command -v $c)" "$T/min/$c"; done; cp "$T/bin/notify-send" "$T/min/"; ln -sf "$(command -v tr)" "$T/min/tr"
+out="$(PATH="$T/min" "$S" start 2>&1)"; rc=$?
+check "missing deps: exit 1, lists and notifies" '[[ $rc == 1 && $out == *flock* && $out == *systemctl* ]] && called "Dependências ausentes"'
+out="$(LANG=en_US.UTF-8 "$S" help)"; check "english help" '[[ $out == *USAGE* ]]'
+out="$(LANG=en_US.UTF-8 LC_MESSAGES=pt_BR.UTF-8 "$S" help)"; check "LC_MESSAGES beats LANG" '[[ $out == *COMANDOS* ]]'
+out="$("$S" help --lang en)"; check "--lang override" '[[ $out == *USAGE* ]]'
+parity="$(bash -c 'source "$0" version >/dev/null; load_messages pt; printf "%s\n" "${!MESSAGES[@]}" | sort > "$1/pt"
+  for k in "${!MESSAGES[@]}"; do printf -- "${MESSAGES[$k]}" a b c d >/dev/null 2>"$1/e" || :; grep -q "invalid format\|missing format" "$1/e" && echo "$k"; done
+  load_messages en; printf "%s\n" "${!MESSAGES[@]}" | sort | diff - "$1/pt"
+  for k in "${!MESSAGES[@]}"; do printf -- "${MESSAGES[$k]}" a b c d >/dev/null 2>"$1/e" || :; grep -q "invalid format\|missing format" "$1/e" && echo "$k"; done' "$S" "$T" 2>&1)"
+check "pt/en same keys, valid formats $parity" '[[ -z $parity ]]'
+
+echo; echo "PASS=$PASS FAIL=$FAIL"; (( FAIL == 0 ))

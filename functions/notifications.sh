@@ -19,19 +19,19 @@ INSTALLATION:
 
 CONFIGURATION:
     The system uses a configuration file at:
-    ~/.shell_utils_configs/shell_utils_notifications.conf
+    ~/.config/shell_utils/shell_utils_notifications.conf
 
     To ENABLE sound:
-        echo 'BEEP=1' | tee ~/.shell_utils_configs/shell_utils_notifications.conf
+        echo 'BEEP=1' | tee ~/.config/shell_utils/shell_utils_notifications.conf
 
     To DISABLE sound:
-        echo 'BEEP=0' | tee ~/.shell_utils_configs/shell_utils_notifications.conf
+        echo 'BEEP=0' | tee ~/.config/shell_utils/shell_utils_notifications.conf
 
     To ENABLE notifications:
-        echo 'NOTIFY=1' | tee -a ~/.shell_utils_configs/shell_utils_notifications.conf
+        echo 'NOTIFY=1' | tee -a ~/.config/shell_utils/shell_utils_notifications.conf
 
     To DISABLE notifications:
-        echo 'NOTIFY=0' | tee -a ~/.shell_utils_configs/shell_utils_notifications.conf
+        echo 'NOTIFY=0' | tee -a ~/.config/shell_utils/shell_utils_notifications.conf
 
 FEATURES:
     - Automatically detects whether the shell is Bash or Zsh
@@ -49,7 +49,7 @@ CREATED ALIAS:
     beep_sound - Executes the sound script in background without output
 
 FILES:
-    ~/.shell_utils_configs/shell_utils_notifications.conf - Configuration
+    ~/.config/shell_utils/shell_utils_notifications.conf - Configuration
     ~/.shell_utils/scripts/beep-sound - Main sound script
 
 USAGE EXAMPLES:
@@ -71,7 +71,7 @@ NOTES:
     - The system respects persistent configuration in the .conf file
 DOCUMENTATION
 
-CONFIG_DIR="${HOME}/.shell_utils_configs"
+CONFIG_DIR="${HOME}/.config/shell_utils"
 CONFIG_FILE="${CONFIG_DIR}/shell_utils_notifications.conf"
 alias beep_sound='(~/.shell_utils/scripts/beep-sound -d &) >/dev/null 2>&1'
 
@@ -122,7 +122,7 @@ elif [[ -n "$BASH_VERSION" ]] && [[ -z "$PROMPT_COMMAND" ]]; then
 fi
 
 beep_toggle() {
-	local conf_file="$HOME/.shell_utils_configs/shell_utils_notifications.conf"
+	local conf_file="$HOME/.config/shell_utils/shell_utils_notifications.conf"
 	if [[ "$BEEP" == 0 ]]; then
 		BEEP=1
 		echo -e "🗹 BEEP temporarily set to: $BEEP\n💡 For persistent setting, edit BEEP in: $conf_file"
@@ -133,7 +133,7 @@ beep_toggle() {
 }
 
 notify_toggle() {
-	local conf_file="$HOME/.shell_utils_configs/shell_utils_notifications.conf"
+	local conf_file="$HOME/.config/shell_utils/shell_utils_notifications.conf"
 	if [[ "$NOTIFY" == 0 ]]; then
 		NOTIFY=1
 		echo -e "🗹 NOTIFY temporarily set to: $NOTIFY\n💡 For persistent setting, edit NOTIFY in: $conf_file"

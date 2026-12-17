@@ -4,7 +4,7 @@
 
 # A Dynamic Collection of Shell Scripts with an Educational Purpose
 
-shell_utils_configs=~/.shell_utils_configs
+shell_utils_configs=~/.config/shell_utils
 backup_date=$(date +"%Y%m%d%H%M%S")
 shell_utils_dir=~/.shell_utils
 byellow_on_blue='\033[33;1;44m'

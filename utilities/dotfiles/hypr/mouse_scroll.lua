@@ -59,7 +59,7 @@
 local M = {}
 
 M.config = {
-    script   = os.getenv("HOME") .. "/.config/hypr/scrollhold.sh",
+    script   = os.getenv("HOME") .. "/.config/hypr/scripts/scrollhold.sh",
     -- e.g. "/dev/input/by-id/usb-SUNSONNY_GAMING_KEYBOARD-if01-event-kbd"
     device   = nil,
     interval = "0.04", -- seconds between executions

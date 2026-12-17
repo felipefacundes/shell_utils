@@ -32,25 +32,25 @@ hl.env("WB_AUTOSTART_ENVIRONMENT", "GNOME:KDE")
 -- Monitores
 -- ============================================================
 
-hl.monitor({
-    output   = "eDP-1",
-    disabled = true,
-})
+-- hl.monitor({
+--     output   = "eDP-1",
+--     disabled = true,
+-- })
 
-hl.monitor({
-    output   = "DP-1",
-    mode     = "1920x1080",
-    position = "auto",
-    scale    = 1,
-})
+-- hl.monitor({
+--     output   = "DP-1",
+--     mode     = "1920x1080",
+--     position = "auto",
+--     scale    = 1,
+-- })
 
-hl.monitor({
-    output    = "HDMI-A-1",
-    mode      = "1920x1080",
-    position  = "auto",
-    scale     = 1,
-    transform = 2,
-})
+-- hl.monitor({
+--     output    = "HDMI-A-1",
+--     mode      = "1920x1080",
+--     position  = "auto",
+--     scale     = 1,
+--     transform = 2,
+-- })
 
 -- eDP-1 (tela interna) é desabilitado via autostart com sleep 2,
 -- para garantir que os monitores externos já estejam ativos.
@@ -66,6 +66,9 @@ hl.config({
         follow_mouse       = 2, -- 1 or 2
         touchpad = {
             natural_scroll = false,
+            -- Desativado em 2026-12-15: contorna crash do libinput 1.33.0
+            -- (assert tp_tap_handle_state: tp->tap.nfingers_down <= tp->nfingers_down)
+            tap_to_click   = false,
         },
         sensitivity = 0,
     },
@@ -519,6 +522,9 @@ hl.on("hyprland.start", function()
 
     hl.exec_cmd("~/.shell_utils/scripts/hypr-dropdown init &")    -- optional: pre-spawn hidden
     hl.exec_cmd("~/.shell_utils/scripts/hypr-dropdown watch &")   -- optional: hide on focus loss (needs socat)
+
+    -- Screenlayout
+    hl.exec_cmd([[bash -c 'test -x ~/.screenlayout/hypr-video-rules.sh && ~/.screenlayout/hypr-video-rules.sh &']])
     
     -- Alarm
     hl.exec_cmd([[bash -c '~/.shell_utils/scripts/alarm-daemon-multilingual -r &']])
