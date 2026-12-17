@@ -32,7 +32,7 @@ Este repositorio tiene como objetivo extender el shell y contener funciones úti
 - Recursos educativos y tutoriales
 - **Estructura de carpetas persistente** para personalizaciones del usuario que no son afectadas por las actualizaciones del framework
 
-📌 El script `help_shell` lista funciones como `docker_help` (para ayudar en el uso de docker), proporcionando tutoriales rápidos sobre comandos de Linux. Para crear una función simple, basta con crear un archivo `función.sh` y almacenarlo en `~/.local/shell_utils/scripts/helps/`. El script `help_shell` será capaz de leerlos y mostrar una lista completa de funciones pedagógicas y mucho más.
+📌 El script `help_shell` lista funciones como `docker_help` (para ayudar en el uso de docker), proporcionando tutoriales rápidos sobre comandos de Linux. Para crear una función simple, basta con crear un archivo `función.sh` y almacenarlo en `~/.local/share/shell_utils/scripts/helps/`. El script `help_shell` será capaz de leerlos y mostrar una lista completa de funciones pedagógicas y mucho más.
 
 ## 📁 Estructura de Directorios
 
@@ -66,18 +66,18 @@ Para garantizar que sus personalizaciones se preserven durante las actualizacion
 - **`~/.shell_utils/`** - Framework principal (actualizable vía Git)
 - **`~/.local/share/shell_utils/`** - Sus personalizaciones (persistentes y seguras)
 - **Orden de Carga**: Primero el framework, luego sus personalizaciones
-- **Actualizaciones Automáticas**: Sus archivos en `~/.local/shell_utils/` nunca son sobrescritos
+- **Actualizaciones Automáticas**: Sus archivos en `~/.local/share/shell_utils/` nunca son sobrescritos
 
 ### 💡 Para Agregar Sus Personalizaciones:
 ```bash
 # Sus funciones personalizadas
-vim ~/.local/shell_utils/functions/mi_funcion.sh
+vim ~/.local/share/shell_utils/functions/mi_funcion.sh
 
 # Sus alias personalizados  
-vim ~/.local/shell_utils/aliases/mis_alias.sh
+vim ~/.local/share/shell_utils/aliases/mis_alias.sh
 
 # Sus variables de entorno
-vim ~/.local/shell_utils/variables/mis_variables.sh
+vim ~/.local/share/shell_utils/variables/mis_variables.sh
 ```
 
 ## 🔧 Recursos y Herramientas

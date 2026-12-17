@@ -32,7 +32,7 @@ This repository aims to extend the shell and contain useful and readable functio
 - Educational resources and tutorials
 - **Persistent folder structure** for user customizations that are not affected by framework updates
 
-📌 The `help_shell` script lists functions like `docker_help` (to assist with using docker), providing quick tutorials on Linux commands. To create a simple function, just create a `function.sh` file and store it in `~/.local/shell_utils/scripts/helps/`. The `help_shell` script will be able to read them and show a complete list of pedagogical functions and much more.
+📌 The `help_shell` script lists functions like `docker_help` (to assist with using docker), providing quick tutorials on Linux commands. To create a simple function, just create a `function.sh` file and store it in `~/.local/share/shell_utils/scripts/helps/`. The `help_shell` script will be able to read them and show a complete list of pedagogical functions and much more.
 
 ## 📁 Directory Structure
 
@@ -66,18 +66,18 @@ To ensure your customizations are preserved during automatic framework updates, 
 - **`~/.shell_utils/`** - Main framework (updatable via Git)
 - **`~/.local/share/shell_utils/`** - Your customizations (persistent and safe)
 - **Loading Order**: First the framework, then your customizations
-- **Automatic Updates**: Your files in `~/.local/shell_utils/` are never overwritten
+- **Automatic Updates**: Your files in `~/.local/share/shell_utils/` are never overwritten
 
 ### 💡 To Add Your Customizations:
 ```bash
 # Your custom functions
-vim ~/.local/shell_utils/functions/my_function.sh
+vim ~/.local/share/shell_utils/functions/my_function.sh
 
 # Your custom aliases  
-vim ~/.local/shell_utils/aliases/my_aliases.sh
+vim ~/.local/share/shell_utils/aliases/my_aliases.sh
 
 # Your environment variables
-vim ~/.local/shell_utils/variables/my_variables.sh
+vim ~/.local/share/shell_utils/variables/my_variables.sh
 ```
 
 ## 🔧 Resources and Tools
