@@ -8,10 +8,17 @@ DOCUMENTATION
 
 directory="$1"
 
-if [[ ! -d "$directory" ]]; then
-	echo "${0##*/} file or directory"
-	echo "Or"
+# Remove all trailing slashes
+while [[ "$directory" == */ && "$directory" != "/" ]]; do
+    directory="${directory%/}"
+done
+
+if [[ ! -e "$directory" && ! -L "$directory" ]]; then
+    echo "${0##*/} file or directory"
+    echo "Or"
     echo 'tar -cf file_name.tar file_or_dir'
 else
-    tar -cf "${directory%.*}.tar" "$directory"
+    # Use basename for the archive name so full paths don't break it
+    base_name="$(basename "$directory")"
+    tar -cf "${base_name%.*}.tar" "$directory"
 fi
