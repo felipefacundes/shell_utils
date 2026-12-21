@@ -1,17 +1,60 @@
 #!/usr/bin/env bash
 
-# File to check
-BASHRC_FILE="$HOME/.bashrc"
+### OLD	VERSION
+# # File to check
+# BASHRC_FILE="$HOME/.bashrc"
 
-# Line to look for
-TARGET_LINE=". ~/.shell_utils/utilities/sources/smartcd-with-fzf"
+# # Line to look for
+# TARGET_LINE=". ~/.shell_utils/utilities/sources/smartcd-with-fzf"
 
-# Check if the line already exists in the file
-if ! grep -Fq "$TARGET_LINE" "$BASHRC_FILE"; then
-    echo "Adding the line 'smartcd' to ~/.bashrc"
-    echo " " >> "$BASHRC_FILE"
-    echo "$TARGET_LINE" >> "$BASHRC_FILE"
-    echo "Line added successfully!"
+# # Check if the line already exists in the file
+# if ! grep -Fq "$TARGET_LINE" "$BASHRC_FILE"; then
+#     echo "Adding the line 'smartcd' to ~/.bashrc"
+#     echo " " >> "$BASHRC_FILE"
+#     echo "$TARGET_LINE" >> "$BASHRC_FILE"
+#     echo "Line added successfully!"
+# fi
+
+# unset TARGET_LINE BASHRC_FILE
+
+### NEW VERSION
+BASHRC_FILE="${HOME:?HOME is not set}/.bashrc"
+TARGET_LINE='. ~/.shell_utils/utilities/sources/smartcd-with-fzf'
+
+# Match an active (non-commented) ". path" or "source path" line that references
+# the file, ignoring trailing spaces, extra arguments and path style (~, $HOME, absolute)
+PATTERN='^[[:space:]]*(\.|source)[[:space:]]+[^#]*\.shell_utils/utilities/sources/smartcd-with-fzf([^[:alnum:]_.-]|$)'
+
+# Resolve symlinks so we write to the real file
+if [[ -L "$BASHRC_FILE" ]]; then
+    BASHRC_FILE=$(readlink -f -- "$BASHRC_FILE") || {
+        echo "Error: broken symlink: $BASHRC_FILE" >&2
+        return 1
+    }
 fi
 
-unset TARGET_LINE BASHRC_FILE
+# Create the file if missing
+if [[ ! -e "$BASHRC_FILE" ]]; then
+    : > "$BASHRC_FILE" || { echo "Error: cannot create $BASHRC_FILE" >&2; return 1; }
+fi
+
+if [[ ! -w "$BASHRC_FILE" ]]; then
+    echo "Error: $BASHRC_FILE is not writable" >&2
+    return 1
+fi
+
+if grep -Eq "$PATTERN" "$BASHRC_FILE"; then
+    return 0
+fi
+
+# Ensure the file ends with a newline before appending
+if [[ -s "$BASHRC_FILE" && -n "$(tail -c1 "$BASHRC_FILE")" ]]; then
+    printf '\n' >> "$BASHRC_FILE" || return 1
+fi
+
+if printf '\n%s\n' "$TARGET_LINE" >> "$BASHRC_FILE"; then
+    echo "Added to $BASHRC_FILE: $TARGET_LINE"
+else
+    echo "Error: failed to write to $BASHRC_FILE" >&2
+    return 1
+fi
