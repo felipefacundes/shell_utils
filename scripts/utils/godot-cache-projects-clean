@@ -55,7 +55,7 @@ SCRIPT_VERSION="2.0.0"
 
 # Internationalization - Bilingual Support
 declare -A MESSAGES
-if [[ "${LANG,,}" =~ pt_ ]]; then
+if [[ "${LANG:-}" =~ ^[Pp][Tt]_ ]]; then
     MESSAGES=(
         [app_title]=".GODOT CACHE CLEANER - GODOT ENGINE"
         [app_subtitle_sweep]="VARREDURA DE CACHE .GODOT EM PROJETOS GODOT"
@@ -521,7 +521,7 @@ is_godot_project() {
         if [[ -e "$project_dir/$marker" ]]; then
             printf "${CLR_GREEN}${MESSAGES[sweep_evidence_found]}${CLR_RESET}\n" "$marker"
             valid=true
-            ((evidence_count++))
+            evidence_count=$((evidence_count + 1))
         fi
     done
     
@@ -531,30 +531,30 @@ is_godot_project() {
         if [[ -d "$project_dir/$dir" ]]; then
             printf "${CLR_GREEN}${MESSAGES[sweep_evidence_dir]}${CLR_RESET}\n" "$dir"
             valid=true
-            ((evidence_count++))
+            evidence_count=$((evidence_count + 1))
         fi
     done
     
     # Godot-specific files
-    local godot_files_list=$(find "$project_dir" -maxdepth 3 \( -name "*.gd" -o -name "*.tscn" -o -name "*.tres" -o -name "*.godot" -o -name "*.import" \) -print0 2>/dev/null | tr -d '\0' | wc -c)
+    local godot_files_list=$(find "$project_dir" -maxdepth 3 \( -name "*.gd" -o -name "*.tscn" -o -name "*.tres" -o -name "*.godot" -o -name "*.import" \) -print0 2>/dev/null | tr -cd '\0' | wc -c)
     if [[ "$godot_files_list" -gt 0 ]]; then
         printf "${CLR_GREEN}${MESSAGES[sweep_evidence_files]}${CLR_RESET}\n" "$godot_files_list"
         valid=true
-        ((evidence_count++))
+        evidence_count=$((evidence_count + 1))
     fi
     
     # .godot internal structure
     if [[ -d "$project_dir/.godot" ]]; then
         local struct=0
-        [[ -d "$project_dir/.godot/imported" ]] && ((struct++))
-        [[ -d "$project_dir/.godot/editor" ]] && ((struct++))
-        [[ -d "$project_dir/.godot/shader_cache" ]] && ((struct++))
-        [[ -f "$project_dir/.godot/global_script_class_cache.cfg" ]] && ((struct++))
-        [[ -f "$project_dir/.godot/extension_list.cfg" ]] && ((struct++))
+        [[ -d "$project_dir/.godot/imported" ]] && struct=$((struct + 1))
+        [[ -d "$project_dir/.godot/editor" ]] && struct=$((struct + 1))
+        [[ -d "$project_dir/.godot/shader_cache" ]] && struct=$((struct + 1))
+        [[ -f "$project_dir/.godot/global_script_class_cache.cfg" ]] && struct=$((struct + 1))
+        [[ -f "$project_dir/.godot/extension_list.cfg" ]] && struct=$((struct + 1))
         if [[ $struct -gt 0 ]]; then
             printf "${CLR_GREEN}${MESSAGES[sweep_evidence_structure]}${CLR_RESET}\n" "$struct"
             valid=true
-            ((evidence_count++))
+            evidence_count=$((evidence_count + 1))
         fi
     fi
     
@@ -675,7 +675,7 @@ sweep_projects() {
     echo ""
     printf "${CLR_BLUE}${MESSAGES[sweep_summary_title]}${CLR_RESET}\n"
     for i in "${!godot_dirs[@]}"; do
-        parent_project=$(dirname "${godot_dirs[$i]}")
+        local parent_project=$(dirname "${godot_dirs[$i]}")
         printf "  ${CLR_YELLOW}%d${CLR_RESET}. %s\n" "$((i+1))" "$parent_project"
     done
     
@@ -705,13 +705,13 @@ sweep_projects() {
         echo -e "${CLR_BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${CLR_RESET}"
         
         if remove_godot_from_project "$parent_project"; then
-            ((total_removed++))
+            total_removed=$((total_removed + 1))
         else
             if [[ -d "$godot_cache" ]]; then
                 if is_godot_project "$parent_project" 2>/dev/null; then
-                    ((total_errors++))
+                    total_errors=$((total_errors + 1))
                 else
-                    ((total_ignored++))
+                    total_ignored=$((total_ignored + 1))
                 fi
             fi
         fi

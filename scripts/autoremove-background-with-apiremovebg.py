@@ -1,4 +1,4 @@
-#!/bin/env python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -29,8 +29,7 @@ import requests
 
 # Define the API key as a global variable
 # https://www.remove.bg/dashboard#credits-plan
-API_KEY = "mzQqpgCQo54jHiwJqYoStSPt"
-
+API_KEY = os.environ.get("REMOVEBG_API_KEY", "")  # set REMOVEBG_API_KEY; never hardcode keys
 def remove_background(input_path):
     # Generate the output path with the suffix _background_removed.png
     base_name = os.path.splitext(os.path.basename(input_path))[0]
@@ -49,7 +48,7 @@ def remove_background(input_path):
         image_data = image_file.read()
 
     # Make the request to the API
-    response = requests.post(api_url, headers=headers, files={"image_file": image_data})
+    response = requests.post(api_url, headers=headers, files={"image_file": image_data}, timeout=30)
 
     # Check if the request was successful (status code 200)
     if response.status_code == 200:

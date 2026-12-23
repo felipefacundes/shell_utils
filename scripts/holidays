@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -24,7 +24,9 @@ from datetime import datetime
 import locale
 from workalendar.registry import registry
 
-country = locale.getlocale()[0].split("_")[1].upper()
+# Locale C/POSIX has no country: fall back to BR instead of crashing.
+_locale_name = locale.getlocale()[0] or ""
+country = _locale_name.split("_")[1].upper() if "_" in _locale_name else "BR"
 
 def display_holidays():
     # Get the holidays for the current year in the country

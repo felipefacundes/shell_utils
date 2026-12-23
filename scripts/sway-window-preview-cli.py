@@ -45,7 +45,7 @@ class SwayFastSwitcher:
                 return None
 
             return find_focused(tree)
-        except:
+        except Exception:
             return None
 
     def switch_window(self, direction='next'):
@@ -81,7 +81,7 @@ class SwayFastSwitcher:
                     '--urgency', 'low',
                     f"→ {info['name']}"
                 ], capture_output=True)
-            except:
+            except Exception:
                 pass
 
     def show_rofi_list(self):
@@ -142,7 +142,7 @@ class SwayFastSwitcher:
                             ['swaymsg', f'[con_id={id_map[idx]}]', 'focus'],
                             capture_output=True
                         )
-                except:
+                except Exception:
                     pass
 
         except Exception as e:

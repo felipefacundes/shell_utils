@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 ##################################
 ########## dictionaries ##########
 alias dictionary_Prib_pt_BR='less -i -N -S --use-color ~/.shell_utils/dictionaries/Dicionario-Prib-da-Lingua-Portuguesa.txt'

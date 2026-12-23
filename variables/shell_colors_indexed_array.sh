@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # License: GPLv3
 # Credits: Felipe Facundes
 

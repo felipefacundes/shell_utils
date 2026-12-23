@@ -1,11 +1,14 @@
+# shellcheck shell=bash
 ######################################
 ############### System ###############
 alias update-grub='sudo mkinitcpio -P && sudo grub-mkconfig -o /boot/grub/grub.cfg'
-alias reboot='~/.shell_utils/scripts/shutdown-wait-pacman -r'
-alias shutdown="~/.shell_utils/scripts/shutdown-wait-pacman -p"
-alias desligar="shutdown"
-alias des="shutdown"
-alias poweroff="shutdown"
+# reboot/shutdown/poweroff keep their system meaning; the wait-for-pacman
+# variants live under *_wait names (see docs/MIGRATION.md).
+alias reboot_wait='~/.shell_utils/scripts/shutdown-wait-pacman -r'
+alias shutdown_wait="~/.shell_utils/scripts/shutdown-wait-pacman -p"
+alias desligar="shutdown_wait"
+alias des="shutdown_wait"
+alias poweroff_wait="shutdown_wait"
 alias killX='setxkbmap -option "terminate:ctrl_alt_bksp"; xdotool key ctrl+alt+BackSpace'
 #alias all_kill="pkill -9 -u $USER"
 alias all_kill="killX"
@@ -40,7 +43,9 @@ alias diff="diff --color=auto"
 alias less='less -R -i'
 alias lessh='LESSOPEN="| pygmentize -O style=monokai %s" less -M -R '
 
-alias mv='mv -v --backup=t'
+if mv --version >/dev/null 2>&1; then
+    alias mv='mv -v --backup=t'
+fi
 alias cpi="cpupower frequency-info"
 alias cpu="cpupower frequency-info; lscpu"
 alias so="echo source ~/.zshrc; source ~/.zshrc"
@@ -64,7 +69,7 @@ alias private='fp'
 alias ex='export'
 
 alias bkp='~/.shell_utils/scripts/faqs/bkp'
-alias wine_list='bash <(curl -s https://raw.githubusercontent.com/felipefacundes/PS/master/other_scripts/wine_list.sh)'
+alias wine_list='~/.shell_utils/scripts/utils/remote-script https://raw.githubusercontent.com/felipefacundes/PS/master/other_scripts/wine_list.sh'
 alias vpn_wgcf_warp_cloudflare='~/.shell_utils/scripts/vpn-wgcf-warp-cloudflare'
 alias warp_vpn_cloudflare='vpn_wgcf_warp_cloudflare'
 alias udisksctl_mount='echo "udisksctl mount -b /dev/sdX"'
@@ -72,24 +77,25 @@ alias udisksctl_unmount='echo "udisksctl unmount -b /dev/sdX"'
 
 # Time Zone Info
 
-alias time_zone_info='timezone_info'
-alias timezone_select='timezone_info'
-alias time_zone_select='timezone_info'
-alias fuso_horario_select='timezone_info'
-alias fuso_horario_info='timezone_info'
+alias time_zone_info='~/.shell_utils/scripts/faqs/timezone-info'
+alias timezone_select='~/.shell_utils/scripts/faqs/timezone-info'
+alias time_zone_select='~/.shell_utils/scripts/faqs/timezone-info'
+alias fuso_horario_select='~/.shell_utils/scripts/faqs/timezone-info'
+alias fuso_horario_info='~/.shell_utils/scripts/faqs/timezone-info'
 
 # Commands with Help
-alias scp='helps scp_help; scp'
-alias ssh2send="scp"
+alias scp_help='helps scp_help'
+alias ssh2send="scp_help"
 
-alias curl='~/.shell_utils/scripts/faqs/curl'
-alias cget_curl='curl'
-alias ssh='~/.shell_utils/scripts/faqs/ssh'
-alias sftp='~/.shell_utils/scripts/faqs/sftp'
+# curl/ssh/sftp/dd keep their system meaning; FAQs are *_help now.
+alias curl_help='~/.shell_utils/scripts/faqs/curl'
+alias cget_curl='curl_help'
+alias ssh_help='~/.shell_utils/scripts/faqs/ssh'
+alias sftp_help='~/.shell_utils/scripts/faqs/sftp'
 
-alias wget='helps wget_help; wget'
-alias dd='~/.shell_utils/scripts/faqs/dd'
-alias rsync='helps rsync_help; rsync'
+alias wget_help='helps wget_help'
+alias dd_faq='~/.shell_utils/scripts/faqs/dd'
+alias rsync_help='helps rsync_help'
 alias rsync2ssh="helps rsync_help"
 
 # Smart command with chatgpt

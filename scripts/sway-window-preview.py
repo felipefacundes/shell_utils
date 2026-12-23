@@ -255,7 +255,7 @@ class SwaySwitcher(Gtk.Application):
             try:
                 if path and os.path.exists(path):
                     os.unlink(path)
-            except:
+            except Exception:
                 pass
         self.quit()
 

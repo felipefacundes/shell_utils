@@ -1,5 +1,6 @@
-set -gx TERM "xterm-256color"
-set -gx COLORTERM "truecolor"
+# Respect the TERM of whoever connected.
+set -q TERM; or set -gx TERM xterm-256color
+set -q COLORTERM; or set -gx COLORTERM truecolor
 set -gx CLICOLOR 1
 set -gx CLICOLOR_FORCE 1
 set -gx FORCE_COLOR true

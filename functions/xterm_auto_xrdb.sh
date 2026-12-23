@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 if [[ -z "$XTERM_VERSION" ]] && [[ -f ~/.Xresources ]]; then
 	if [[ ! -f ~/.xrdb_check.lock ]]; then
 		cp -f ~/.Xresources ~/.xrdb_check.lock >/dev/null 2>&1

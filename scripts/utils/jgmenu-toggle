@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
-
-jglf="${HOME}/.jgmenu-lockfile"
-
-if pidof jgmenu && test -f "$jglf"; then
-    pkill -9 jgmenu && rm -f "$jglf"
-elif ! pidof jgmenu && test -f "$jglf"; then
-    rm -f "$jglf" && jgmenu
-elif ! pidof jgmenu; then
-    jgmenu
-elif pidof jgmenu; then
-    pkill -9 jgmenu
+# jgmenu-toggle — open jgmenu if closed, close it if open.
+# The old version consulted a lockfile nobody ever created and used
+# kill -9 on any process matching the name. This one asks the process
+# table, scoped to your user, and terminates politely first.
+# License: GPLv3 · Credits: Felipe Facundes
+set -uo pipefail
+case "${1:-}" in
+    -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    "") ;;
+    *) echo "jgmenu-toggle: unknown option: $1" >&2; exit 2 ;;
+esac
+if pgrep -u "$USER" -x jgmenu >/dev/null; then
+    pkill -u "$USER" -x jgmenu
+    for _ in 1 2 3 4 5; do
+        pgrep -u "$USER" -x jgmenu >/dev/null || exit 0
+        sleep 0.2
+    done
+    pkill -9 -u "$USER" -x jgmenu
 else
-    rm -f "$jglf"
+    command -v jgmenu >/dev/null || { echo 'jgmenu not found' >&2; exit 1; }
+    exec jgmenu
 fi

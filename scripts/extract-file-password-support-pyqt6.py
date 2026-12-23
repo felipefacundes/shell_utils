@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -48,210 +48,63 @@ class OutputWindow(QWidget):
         self.text_edit.append(text)
 
 def extract(file, folder, output_window, password=None):
-    extension = os.path.splitext(file)[1].lower()
-
-    if extension.endswith('.tar.gz') or extension.endswith('.tar.xz') or extension.endswith('.tar.zst'):
-        inner_extension = os.path.splitext(os.path.splitext(file)[0])[1].lower()
-        tar_file = os.path.splitext(file)[0]
-
-        if inner_extension == '.gz':
-            subprocess.run(f"tar xvzf {tar_file} -C {folder} --overwrite", shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        elif inner_extension == '.xz':
-            subprocess.run(f"tar xvJf {tar_file} -C {folder} --overwrite", shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        elif inner_extension == '.zst':
-            tar_command = f"tar xf {tar_file} -C {folder} --overwrite"
-            subprocess.run(tar_command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            
-            zstd_command = f"zstd -d {os.path.join(folder, os.path.splitext(os.path.basename(tar_file))[0])} -o {folder}"
-            subprocess.run(zstd_command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            os.remove(os.path.join(folder, os.path.splitext(os.path.basename(tar_file))[0]))
-        
-        os.remove(tar_file)
-        file = os.path.join(folder, os.path.basename(file))
-
-    command = ""
-
-    if extension == '.tar.bz2':
-        command = f"tar xvjf {file} -C {folder} --overwrite"
-    elif extension.endswith('.tar'):
-        command = f"tar xvf {file} -C {folder} --overwrite"
-    elif extension.endswith('.gz'):
-        command = f"gunzip -c {file} > {os.path.join(folder, os.path.splitext(os.path.basename(file))[0])} --force"
-    elif extension.endswith('.xz'):
-        command = f"unxz -c {file} > {os.path.join(folder, os.path.splitext(os.path.basename(file))[0])} --force"
-    elif extension.endswith('.zst'):
-        command = f"zstd -d {file} -o {os.path.join(folder, os.path.splitext(os.path.basename(file))[0])} --force"
-    elif extension == '.lzma':
-        command = f"unlzma {file} -c > {folder} --force"
-    elif extension == '.bz2':
-        command = f"bunzip2 {file} -c > {folder} --force"
-    elif extension == '.rar':
-        if password:
-            command = f"unrar x -ad -p'{password}' {file} {folder}"
-        else:
-            command = f"unrar x -ad {file} {folder}"
-    elif extension == '.tgz':
-        command = f"tar xvzf {file} -C {folder} --overwrite"
-    elif extension == '.tbz2':
-        command = f"tar xvjf {file} -C {folder} --overwrite"
-    elif extension == '.zip':
-        if password:
-            command = f"unzip -o -P '{password}' {file} -d {folder}"
-        else:
-            command = f"unzip -o {file} -d {folder}"
-    elif extension == '.z':
-        command = f"uncompress {file} -c > {folder} --force"
-    elif extension == '.7z':
-        if password:
-            command = f"7z x -p'{password}' {file} -o{folder} -y"
-        else:
-            command = f"7z x {file} -o{folder} -y"
-    elif extension == '.iso':
-        if password:
-            command = f"7z x -p'{password}' {file} -o{folder} -y"
-        else:
-            command = f"7z x {file} -o{folder} -y"
-    elif extension == '.exe':
-        command = f"cabextract {file} -d {folder} --overwrite"
-    else:
+    # argv lists only, never a shell string: file names and passwords
+    # are data, not code (see archive_tools.py).
+    argv, stdout_path = extract_command(file, folder, password)
+    if argv is None:
         QMessageBox.critical(None, "Error", "Unsupported file extension!")
         return
-
-    if command:
-        process = subprocess.Popen(
-            command,
-            shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT
-        )
-
-        output = ""
-        while True:
-            line = process.stdout.readline().decode().strip()
-            if not line and process.poll() is not None:
-                break
-
-            output += line + "\n"
-            output_window.append_output(line)
-
-        with open(os.path.join(folder, "extraction_output.txt"), "w") as file:
-            file.write(output)
-
-        if process.returncode == 0:
-            QMessageBox.information(None, "Success", "File extracted successfully!")
-        else:
-            QMessageBox.critical(None, "Error", "An error occurred during extraction!")
+    returncode, output = run_streaming(argv, output_window,
+                                       stdout_path=stdout_path)
+    with open(os.path.join(folder, "extraction_output.txt"), "w") as log:
+        log.write(output)
+    if returncode == 0:
+        QMessageBox.information(None, "Success", "File extracted successfully!")
+    else:
+        QMessageBox.critical(None, "Error", "An error occurred during extraction!")
 
 def compress_file(file, output_window, compression_type):
-    folder = os.path.dirname(file)
-    file_name = os.path.basename(file)
-
-    command = ""
-
-    if compression_type == 'zip':
-        command = f"zip {file}.zip {file}"
-    elif compression_type == 'zst':
-        command = f"zstd --ultra -22 {file} -o {file}.zst"
-    elif compression_type == '7z':
-        command = f"7z a {file}.7z {file}"
-    elif compression_type == 'rar':
-        command = f"rar a -p {file}.rar {file}"
-    elif compression_type == 'tar.gz':
-        command = f"tar cvzf {file}.tar.gz -C {folder} {file_name}"
-    elif compression_type == 'tar.xz':
-        command = f"tar cvJf {file}.tar.xz -C {folder} {file_name}"
-    elif compression_type == 'tar.zst':
-        command = f"tar cvf {file}.tar -C {folder} {file_name}"
-        subprocess.run(command, shell=True)
-        command = f"zstd --ultra -22 {file}.tar -o {file}.tar.zst"
-        subprocess.run(command, shell=True)
-        os.remove(f"{file}.tar")
-    elif compression_type == 'tar':
-        command = f"tar cvf {file}.tar -C {folder} {file_name}"
-    else:
+    commands, cleanup = compress_file_commands(file, compression_type)
+    if commands is None:
         QMessageBox.critical(None, "Error", "Invalid compression type!")
         return
-
-    if command:
-        process = subprocess.Popen(
-            command,
-            shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT
-        )
-
-        output = ""
-        while True:
-            line = process.stdout.readline().decode().strip()
-            if not line and process.poll() is not None:
-                break
-
-            output += line + "\n"
-            output_window.append_output(line)
-
-        with open(os.path.join(folder, "compression_output.txt"), "w") as file:
-            file.write(output)
-
-        if process.returncode == 0:
-            QMessageBox.information(None, "Success", "File compressed successfully!")
-        else:
-            QMessageBox.critical(None, "Error", "An error occurred during compression!")
+    returncode, output = 0, ""
+    for argv in commands:
+        returncode, chunk = run_streaming(argv, output_window)
+        output += chunk
+        if returncode != 0:
+            break
+    for path in cleanup:
+        if os.path.exists(path):
+            os.remove(path)
+    folder = os.path.dirname(os.path.abspath(file))
+    with open(os.path.join(folder, "compression_output.txt"), "w") as log:
+        log.write(output)
+    if returncode == 0:
+        QMessageBox.information(None, "Success", "File compressed successfully!")
+    else:
+        QMessageBox.critical(None, "Error", "An error occurred during compression!")
 
 def compress_folder(folder, output_window, compression_type):
-    folder_name = os.path.basename(folder)
-
-    command = ""
-
-    if compression_type == 'zip':
-        command = f"cd {os.path.dirname(folder)} && zip -r {folder_name}.zip {folder_name}"
-    elif compression_type == 'zst':
-        tar_command = f"cd {os.path.dirname(folder)} && tar cf {folder_name}.tar {folder_name}"
-        subprocess.run(tar_command, shell=True)
-
-        zstd_command = f"cd {os.path.dirname(folder)} && zstd --ultra -22 {folder_name}.tar -o {folder_name}.tar.zst"
-        subprocess.run(zstd_command, shell=True)
-
-        os.remove(f"{folder_name}.tar")
-    elif compression_type == '7z':
-        command = f"cd {os.path.dirname(folder)} && 7z a {folder_name}.7z {folder_name}"
-    elif compression_type == 'rar':
-        command = f"cd {os.path.dirname(folder)} && rar a -p {folder_name}.rar {folder_name}"
-    elif compression_type == 'tar.gz':
-        command = f"cd {os.path.dirname(folder)} && tar cvzf {folder_name}.tar.gz {folder_name}"
-    elif compression_type == 'tar.xz':
-        command = f"cd {os.path.dirname(folder)} && tar cvJf {folder_name}.tar.xz {folder_name}"
-    elif compression_type == 'tar.zst':
-        command = f"cd {os.path.dirname(folder)} && tar cf {folder_name}.tar {folder_name} && zstd --ultra -22 {folder_name}.tar -o {folder_name}.tar.zst && rm {folder_name}.tar"
-    elif compression_type == 'tar':
-        command = f"cd {os.path.dirname(folder)} && tar cvf {folder_name}.tar {folder_name}"
-    else:
+    commands, cwd, cleanup = compress_folder_commands(folder, compression_type)
+    if commands is None:
         QMessageBox.critical(None, "Error", "Invalid compression type!")
         return
-
-    if command:
-        process = subprocess.Popen(
-            command,
-            shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT
-        )
-
-        output = ""
-        while True:
-            line = process.stdout.readline().decode().strip()
-            if not line and process.poll() is not None:
-                break
-
-            output += line + "\n"
-            output_window.append_output(line)
-
-        with open(os.path.join(folder, "compression_output.txt"), "w") as file:
-            file.write(output)
-
-        if process.returncode == 0:
-            QMessageBox.information(None, "Success", "Folder compressed successfully!")
-        else:
-            QMessageBox.critical(None, "Error", "An error occurred during compression!")
+    returncode, output = 0, ""
+    for argv in commands:
+        returncode, chunk = run_streaming(argv, output_window, cwd=cwd)
+        output += chunk
+        if returncode != 0:
+            break
+    for path in cleanup:
+        if os.path.exists(path):
+            os.remove(path)
+    with open(os.path.join(folder, "compression_output.txt"), "w") as log:
+        log.write(output)
+    if returncode == 0:
+        QMessageBox.information(None, "Success", "Folder compressed successfully!")
+    else:
+        QMessageBox.critical(None, "Error", "An error occurred during compression!")
 
 def compress_dialog():
     compression_type, _ = QInputDialog.getItem(None, "Choose a compression type", "Compression Type", ["zip", "zst", "7z", "rar", "tar.gz", "tar.xz", "tar.zst", "tar"])

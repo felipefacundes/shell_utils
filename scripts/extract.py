@@ -1,64 +1,48 @@
-#!/usr/bin/env python
-# License: GPLv3
-# Credits: Felipe Facundes
-
-"""
-This Python script is designed to extract various compressed file formats based on their extensions. 
-It uses the 'subprocess' module to call appropriate extraction commands for formats such as 
-'.tar.bz2', '.tar.gz', '.zip', '.rar', and more. The script checks the file extension and executes 
-the corresponding extraction command, handling multiple formats including '.7z', '.iso', and '.exe'. 
-If the user does not provide exactly one argument (the file to extract), it displays a usage message and exits. 
-The script ensures that a wide range of common archive formats can be easily extracted from the command line. 
-Overall, it provides a convenient tool for file extraction in a single script.
-"""
-
-import os
+#!/usr/bin/env python3
+# extract.py — extract an archive by extension.
+# Compound extensions (.tar.gz, .tar.bz2, ...) are matched first: the
+# old version used os.path.splitext, which turned .tar.gz into .gz and
+# made every tar branch dead code. Unknown formats and extractor
+# failures exit non-zero instead of silently doing nothing.
+# Usage: extract.py FILE
+# License: GPLv3 · Credits: Felipe Facundes
 import subprocess
 import sys
 
-def extract_file(file_path):
-    file_name, file_extension = os.path.splitext(file_path)
+COMMANDS = [
+    ((".tar.bz2", ".tbz2", ".tbz"), ["tar", "xvjf"]),
+    ((".tar.gz", ".tgz"), ["tar", "xvzf"]),
+    ((".tar.xz", ".txz"), ["tar", "xvJf"]),
+    ((".tar.zst", ".tar"), ["tar", "xvf"]),
+    ((".zip",), ["unzip"]),
+    ((".rar",), ["unrar", "x", "-ad"]),
+    ((".7z", ".iso"), ["7z", "x"]),
+    ((".gz",), ["gunzip"]),
+    ((".bz2",), ["bunzip2"]),
+    ((".xz",), ["unxz"]),
+    ((".lzma",), ["unlzma"]),
+    ((".zst",), ["unzstd"]),
+    ((".z",), ["uncompress"]),
+    ((".exe",), ["cabextract"]),
+]
 
-    if file_extension.lower() in ['.tar.bz2', '.tar.tbz2']:
-        subprocess.call(['tar', 'xvjf', file_path])
-    elif file_extension.lower() == '.tar.gz':
-        subprocess.call(['tar', 'xvzf', file_path])
-    elif file_extension.lower() == '.tar.xz':
-        subprocess.call(['tar', 'xvJf', file_path])
-    elif file_extension.lower() == '.tar.zst':
-        subprocess.call(['tar', 'xvf', file_path])
-    elif file_extension.lower() == '.lzma':
-        subprocess.call(['unlzma', file_path])
-    elif file_extension.lower() == '.bz2':
-        subprocess.call(['bunzip2', file_path])
-    elif file_extension.lower() == '.rar':
-        subprocess.call(['unrar', 'x', '-ad', file_path])
-    elif file_extension.lower() == '.gz':
-        subprocess.call(['gunzip', file_path])
-    elif file_extension.lower() == '.tar':
-        subprocess.call(['tar', 'xvf', file_path])
-    elif file_extension.lower() == '.tbz2':
-        subprocess.call(['tar', 'xvjf', file_path])
-    elif file_extension.lower() == '.tgz':
-        subprocess.call(['tar', 'xvzf', file_path])
-    elif file_extension.lower() == '.zip':
-        subprocess.call(['unzip', file_path])
-    elif file_extension.lower() == '.zst':
-        subprocess.call(['unzstd', file_path])
-    elif file_extension.lower() == '.z':
-        subprocess.call(['uncompress', file_path])
-    elif file_extension.lower() == '.7z':
-        subprocess.call(['7z', 'x', file_path])
-    elif file_extension.lower() == '.iso':
-        subprocess.call(['7z', 'x', file_path])
-    elif file_extension.lower() == '.xz':
-        subprocess.call(['unxz', file_path])
-    elif file_extension.lower() == '.exe':
-        subprocess.call(['cabextract', file_path])
 
-if len(sys.argv) != 2:
-    print("Uso: python script.py arquivo.extensao")
-    sys.exit(1)
+def extract_file(file_path: str) -> int:
+    lower = file_path.lower()
+    for extensions, command in COMMANDS:
+        if lower.endswith(extensions):
+            return subprocess.call([*command, file_path])
+    print(f"extract.py: unknown archive format: {file_path}", file=sys.stderr)
+    return 2
 
-file_to_extract = sys.argv[1]
-extract_file(file_to_extract)
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) != 1:
+        print("Usage: extract.py FILE", file=sys.stderr)
+        return 2
+    return extract_file(argv[0])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias screen_colors='~/.shell_utils/scripts/display-colors'
 alias purple_color="screen_colors purple"
 alias blue_color="screen_colors blue"
@@ -20,4 +21,4 @@ alias command_brightness='xrandr_brightness'
 
 alias xrandr_brightness_help='helps xrandr_brightness'
 alias xrandr_brilho_ajuda='xrandr_brightness_help'
-alias command_brightness='xrandr_brightness_help'
+alias command_brightness_help='xrandr_brightness_help'

@@ -1,10 +1,28 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
-
-if mount | grep Public/Android >/dev/null; then 
-	sudo umount -R ~/Public/Android || { echo "Close the terminal or file manager open in ~/Public/Android" && exit 1; }
-fi
-sudo systemctl stop waydroid-container.service
-sudo waydroid session stop && sudo waydroid container stop
-sudo rm -rf ~/.local/share/waydroid && sudo rm -rf ~/.local/share/applications/*aydroid* && sudo rm -rf /var/lib/waydroid
+# waydroid-factory-reset — ERASE all Waydroid data and start over.
+# Removes ~/.local/share/waydroid, Waydroid desktop shortcuts and
+# /var/lib/waydroid. This cannot be undone.
+# Usage: waydroid-factory-reset [--yes] [--dry-run]
+# License: GPLv3 · Credits: Felipe Facundes
+set -uo pipefail
+case "${1:-}" in
+    -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --dry-run)
+        echo 'dry-run: would stop Waydroid and remove:'
+        echo "  $HOME/.local/share/waydroid"
+        echo "  $HOME/.local/share/applications/*aydroid*"
+        echo '  /var/lib/waydroid'
+        exit 0 ;;
+    --yes|-y) ;;
+    "") read -r -p 'Erase ALL Waydroid data? Type RESET to confirm: ' reply
+        [[ "$reply" == "RESET" ]] || { echo 'aborted'; exit 1; } ;;
+    *) echo "waydroid-factory-reset: unknown option: $1" >&2; exit 2 ;;
+esac
+"$(dirname "$0")/waydroid-stop" || true
+rm -rf "$HOME/.local/share/waydroid"
+# nullglob: an unmatched glob must never reach rm as a literal pattern.
+shopt -s nullglob
+shortcuts=("$HOME"/.local/share/applications/*aydroid*)
+[[ ${#shortcuts[@]} -gt 0 ]] && rm -rf "${shortcuts[@]}"
+sudo rm -rf /var/lib/waydroid
+echo 'Waydroid data erased'

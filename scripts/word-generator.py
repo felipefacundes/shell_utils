@@ -1,4 +1,4 @@
-#!/bin/python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -62,7 +62,7 @@ def fetch_random_words(count):
     """Fetch random English words from an online API."""
     url = f"https://random-word-api.herokuapp.com/word?number={count}"
     try:
-        response = requests.get(url)
+        response = requests.get(url, timeout=30)
         response.raise_for_status()  # Raise an error for bad HTTP responses
         return response.json()
     except requests.exceptions.RequestException as e:

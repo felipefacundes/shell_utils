@@ -1,53 +1,49 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
-
-set -euo pipefail
-
-script="${0##*/}"
-lock_file="/tmp/${script}.lock"
-
-# --- Verificação de dependências ---
-
-# optipng é OBRIGATÓRIO
-if ! command -v optipng >/dev/null 2>&1; then
-    echo "ERROR: 'optipng' is required but not installed." >&2
-    echo "Install it with one of the following commands:" >&2
-    echo "  Arch Linux:   sudo pacman -S optipng" >&2
-    echo "  Debian/Ubuntu: sudo apt install optipng" >&2
-    echo "  Fedora/RHEL:  sudo dnf install optipng" >&2
+# optipng-recursive — optimise every PNG under a directory in place.
+# Usage: optipng-recursive [--dry-run] [DIR]
+# Real flock (the old touch-lock let two runs through and each deleted
+# the other's lock), per-file error accounting, honest exit code.
+# License: GPLv3 · Credits: Felipe Facundes
+set -uo pipefail
+dry_run=0 dir="."
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) dry_run=1 ;;
+        -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*) echo "optipng-recursive: unknown option: $arg" >&2; exit 2 ;;
+        *) dir="$arg" ;;
+    esac
+done
+[[ -d "$dir" ]] || { echo "not a directory: $dir" >&2; exit 1; }
+command -v optipng >/dev/null || {
+    echo "optipng-recursive: optipng is required (pacman -S optipng / apt install optipng)" >&2
     exit 1
-fi
-
-# pngout é OPCIONAL
-have_pngout=false
-if command -v pngout >/dev/null 2>&1; then
-    have_pngout=true
-else
-    echo "WARNING: 'pngout' not found — skipping the pngout pass." >&2
-    echo "It is optional, but recommended for extra compression." >&2
-    echo "Install it with one of the following commands:" >&2
-    echo "  Arch Linux (AUR): yay -S pngout" >&2
-    echo "  Debian/Ubuntu:    sudo apt install pngout" >&2
-    echo "  Fedora/RHEL:      sudo dnf install pngout" >&2
-fi
-
-# --- Lock ---
-touch "$lock_file"
-trap 'rm -f "$lock_file"' EXIT
-
-# --- Função de processamento ---
-_check() {
-    local file="$1"
-
-    optipng -o7 -zm9 -strip all -nc "$file"
-
-    if [[ "$have_pngout" == true ]]; then
-        pngout -c6 -f6 -d8 -y -ks "$file"
-    fi
 }
+have_pngout=0
+command -v pngout >/dev/null && have_pngout=1
 
-export -f _check
-export have_pngout
+lock_file="${XDG_RUNTIME_DIR:-/tmp}/optipng-recursive.lock"
+exec 9>"$lock_file" || exit 1
+if command -v flock >/dev/null; then
+    flock -n 9 || { echo 'optipng-recursive: another run is in progress' >&2; exit 1; }
+fi
 
-find . -type f -iname "*.png" -exec bash -c '_check "$0"' {} \;
+mapfile -d '' files < <(find "$dir" -type f -iname '*.png' -print0 | sort -z)
+echo "${#files[@]} PNG(s) under $dir"
+if [[ "$dry_run" == 1 ]]; then
+    printf 'dry-run: would optimise %s\n' "${files[@]}"; exit 0
+fi
+errors=0
+for file in "${files[@]}"; do
+    if ! optipng -o7 -zm9 -strip all -nc "$file" >/dev/null 2>&1; then
+        echo "❌ optipng failed: $file" >&2
+        errors=$((errors + 1))
+        continue
+    fi
+    if [[ "$have_pngout" == 1 ]] && ! pngout -c6 -f6 -d8 -y -ks "$file" >/dev/null 2>&1; then
+        echo "❌ pngout failed: $file" >&2
+        errors=$((errors + 1))
+    fi
+done
+echo "Done! Errors: $errors"
+[[ "$errors" -eq 0 ]]

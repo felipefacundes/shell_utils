@@ -1,7 +1,6 @@
-# License: GPLv3
-# Credits: Felipe Facundes
-
-# Searches for content delimited by : <<'DOCUMENTATION' and DOCUMENTATION in the running script.
-show_documentation() {
-	sed -n '/^: <<DOCUMENTATION$/,/^DOCUMENTATION$/p' "${0}" | sed '1d;$d'
-}
+# shellcheck shell=bash
+# show_documentation2.sh — compatibility shim. There is one canonical
+# implementation now (show_documentation.sh); this file used to define
+# a second, divergent show_documentation and whichever loaded last won.
+# shellcheck source=/dev/null
+. "$(dirname "${BASH_SOURCE[0]:-$0}")/show_documentation.sh"

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # chronometers
 alias chronometer='~/.shell_utils/scripts/chronometer -m1'
 alias stopwatch='chronometer'

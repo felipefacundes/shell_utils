@@ -1,68 +1,30 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
+# dotfiles — pick a *-config script with fzf and run it.
+# Usage: dotfiles [APP] [args passed to APP-config...]
+# With APP given, skips the picker (scriptable, agent-friendly).
+# License: GPLv3 · Credits: Felipe Facundes
+set -euo pipefail
+SHELL_UTILS_HOME="${SHELL_UTILS_HOME:-$HOME/.shell_utils}"
+script_dir="$SHELL_UTILS_HOME/scripts/utils"
+[[ -d "$script_dir" ]] || { echo "dotfiles: $script_dir not found" >&2; exit 1; }
 
-: <<'DOCUMENTATION'
-dotfiles is a shell script that intelligently identifies and executes the appropriate configuration script for the selected program on your system, 
-leveraging a proven, elegantly architected, and fully operational configuration base.
-DOCUMENTATION
+mapfile -t scripts < <(find "$script_dir" -maxdepth 1 -type f -name '*-config' | LC_ALL=C sort)
+[[ ${#scripts[@]} -gt 0 ]] || { echo "dotfiles: no *-config scripts found" >&2; exit 1; }
 
-# Directory where scripts are located
-SCRIPT_DIR="$HOME/.shell_utils/scripts/utils"
+app="${1:-}"
+if [[ -n "$app" ]]; then
+    shift
+    target="$script_dir/${app}-config"
+    [[ -x "$target" ]] || { echo "dotfiles: unknown app: $app" >&2; exit 1; }
+    exec "$target" "$@"
+fi
 
-# Check if directory exists
-if [[ ! -d "$SCRIPT_DIR" ]]; then
-    echo "Error: Directory $SCRIPT_DIR not found!"
+command -v fzf >/dev/null || {
+    echo 'dotfiles: fzf is not installed (or pass an app name)' >&2
+    printf 'available: %s\n' "${scripts[@]##*/}" >&2
     exit 1
-fi
-
-# Check if fzf is installed
-if ! command -v fzf &> /dev/null; then
-    echo "Error: fzf is not installed. Install with: sudo apt install fzf (or equivalent)"
-    exit 1
-fi
-
-# Find all scripts ending with -config
-scripts=($(find "$SCRIPT_DIR" -maxdepth 1 -type f -name "*-config" | sort))
-
-# Check if any scripts were found
-if [[ ${#scripts[@]} -eq 0 ]]; then
-    echo "No *-config scripts found in $SCRIPT_DIR"
-    exit 1
-fi
-
-# Extract base names (without -config and without path)
-mapfile -t display_names < <(
-    for script in "${scripts[@]}"; do
-        basename "$script" | sed 's/-config$//'
-    done
-)
-
-# Use fzf for selection
-selected_display=$(printf '%s\n' "${display_names[@]}" | fzf --prompt="Select a script: " --height=15 --border)
-
-# Check if user selected something
-if [[ -z "$selected_display" ]]; then
-    echo "No script selected."
-    exit 0
-fi
-
-# Find the script corresponding to the selected name
-selected_script=""
-for script in "${scripts[@]}"; do
-    base_name=$(basename "$script" | sed 's/-config$//')
-    if [[ "$base_name" == "$selected_display" ]]; then
-        selected_script="$script"
-        break
-    fi
-done
-
-# Check if the script was found
-if [[ -z "$selected_script" ]]; then
-    echo "Error: Script not found for '$selected_display'"
-    exit 1
-fi
-
-# Execute the selected script
-echo "Executing: ${selected_script##*/}"
-exec "$selected_script"
+}
+selected="$(printf '%s\n' "${scripts[@]##*/}" | sed 's/-config$//' \
+    | fzf --prompt='Select a config: ' --height=15 --border)" || exit 0
+[[ -n "$selected" ]] || exit 0
+exec "$script_dir/${selected}-config"

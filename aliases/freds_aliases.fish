@@ -1,6 +1,9 @@
 alias browser_for_help='~/.shell_utils/scripts/browser-for-help'
 
-alias freds_all_scripts_oficial='xdg-open http://www.fmwconcepts.com/imagemagick/index.php 2>/dev/null &>1'
+alias freds_all_scripts_oficial='xdg-open https://www.fmwconcepts.com/imagemagick/index.php >/dev/null 2>&1 &'
+
+# Offline Fred manuals only exist on machines that mirrored the site.
+if test -d "$HOME/.fred_site_offline"
 alias freds_all_scripts_local="browser_for_help ~/.fred_site_offline/freds_all_scripts/Fred\'s\ ImageMagick\ Scripts.html"
 
 alias aspectcrop_fred_man='browser_for_help ~/.fred_site_offline/aspectcrop/ASPECTCROP.html'
@@ -747,3 +750,4 @@ alias wavemap_fred_man='browser_for_help ~/.fred_site_offline/wavemap/WAVEMAP.ht
 alias wavemap_fred_help='wavemap_fred_man'
 alias zerocrossing_fred_man='browser_for_help ~/.fred_site_offline/zerocrossing/ZEROCROSSING.html'
 alias zerocrossing_fred_help='zerocrossing_fred_man'
+end

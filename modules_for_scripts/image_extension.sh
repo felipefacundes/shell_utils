@@ -1,3 +1,20 @@
-all_image() {
-    [[ "${1##*.}" =~ ^(jpg|jpeg|png|tif|tiff|bmp|gif|webp|svg|ico|heic|heif|raw|arw|cr2|nef|orf|sr2|psd|ai|eps|indd|cdr|dng|raf|rw2|pef|srw|x3f|jfif|exif|tga|pcx|pbm|pgm|ppm|hdr|bat|icns|jxl|jp2|jpx|jpm|mj2|avif|apng|bpg|dib|ecw|fits|flif|pgf|psb|sgi|tpl|wmf|emf|jxr|wdp|hdp|cur|ani|pns|jxs|jbig2|jng|mng|odg|otg|svgz|vml|wbmp|webm|wmp|xbm|xpm|xwd|yuv|kdc|mrw|dcr|mos|mef|iiq|3fr|erf|mdc|ptx|r3d|fff|nrw|srf|cap|rwz|crw|rwl)$ ]]
+# shellcheck shell=bash
+# image_extension.sh — is_image_file <path>: true if the extension is a
+# known image format (case-insensitive, requires a real dot).
+# all_image kept as the historical name.
+is_image_file() {
+    local name="${1##*/}"
+    [[ "$name" == *.* ]] || return 1
+    local ext="${name##*.}"
+    ext="$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')"
+    case "$ext" in
+        jpg|jpeg|png|tif|tiff|bmp|gif|webp|svg|svgz|ico|cur|ani|heic|heif|\
+        raw|arw|cr2|cr3|nef|orf|sr2|psd|psb|ai|eps|dng|raf|rw2|pef|srw|\
+        x3f|jfif|tga|pcx|pbm|pgm|ppm|pam|hdr|exr|icns|jxl|jp2|jpx|avif|\
+        apng|bpg|dib|flif|jxr|wdp|hdp|mng|jng|wbmp|xbm|xpm|xwd|qoi)
+            return 0 ;;
+        *)
+            return 1 ;;
+    esac
 }
+all_image() { is_image_file "$@"; }

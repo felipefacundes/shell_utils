@@ -1,147 +1,97 @@
-# License: GPLv3
-# Credits: Felipe Facundes
-
-: <<'DOCUMENTATION'
-SHELL BEEP NOTIFICATION SYSTEM - SHELL_UTILS FRAMEWORK
-
-DESCRIPTION:
-    This script configures an audio notification system for Bash and Zsh
-    shells, integrated with the SHELL_UTILS framework. When enabled, it emits
-    a sound after each command execution in the terminal.
-
-REQUIREMENTS:
-    - Must be loaded via 'source' or '.' in the current shell
-    - beep-sound script must be located at ~/.shell_utils/scripts/
-    - Sound support on the system (afplay on macOS, paplay on Linux, etc)
-
-INSTALLATION:
-    source /path/to/this/script.sh
-
-CONFIGURATION:
-    The system uses a configuration file at:
-    ~/.config/shell_utils/shell_utils_notifications.conf
-
-    To ENABLE sound:
-        echo 'BEEP=1' | tee ~/.config/shell_utils/shell_utils_notifications.conf
-
-    To DISABLE sound:
-        echo 'BEEP=0' | tee ~/.config/shell_utils/shell_utils_notifications.conf
-
-    To ENABLE notifications:
-        echo 'NOTIFY=1' | tee -a ~/.config/shell_utils/shell_utils_notifications.conf
-
-    To DISABLE notifications:
-        echo 'NOTIFY=0' | tee -a ~/.config/shell_utils/shell_utils_notifications.conf
-
-FEATURES:
-    - Automatically detects whether the shell is Bash or Zsh
-    - Creates a 'beep_sound' alias to play sound in background
-    - Suppresses all command output (PID, etc)
-    - Configures precmd (Zsh) or PROMPT_COMMAND (Bash) to monitor commands
-    - Removes temporary variables after configuration
-
-COMPATIBILITY:
-    - Bash 4.0+
-    - Zsh 5.0+
-    - macOS (afplay) and Linux (paplay/other)
-
-CREATED ALIAS:
-    beep_sound - Executes the sound script in background without output
-
-FILES:
-    ~/.config/shell_utils/shell_utils_notifications.conf - Configuration
-    ~/.shell_utils/scripts/beep-sound - Main sound script
-
-USAGE EXAMPLES:
-    # Reload configuration
-    source ~/.shell_utils/scripts/shell_beep-sound
-
-    # Temporarily enable/disable
-    export BEEP=1  # Enable
-    export BEEP=0  # Disable
-    export NOTIFY=1  # Enable notifications
-    export NOTIFY=0  # Disable notifications
-
-    # Test sound manually
-    beep_sound
-
-NOTES:
-    - Sound is executed in background to not block the terminal
-    - All output is redirected to /dev/null
-    - The system respects persistent configuration in the .conf file
-DOCUMENTATION
-
-CONFIG_DIR="${HOME}/.config/shell_utils"
-CONFIG_FILE="${CONFIG_DIR}/shell_utils_notifications.conf"
-alias beep_sound='(~/.shell_utils/scripts/beep-sound -d &) >/dev/null 2>&1'
-
-if [[ ! -f "$CONFIG_FILE" ]]; then
-    mkdir -p "$CONFIG_DIR"
-    cat > "$CONFIG_FILE" << 'EOF'
-# Shell Utils Notifications Configuration
-# 
-# BEEP: Audio feedback after command completion
-#   BEEP=1 - Enable sound notifications
-#   BEEP=0 - Disable sound notifications
+# shellcheck shell=bash
+# notifications.sh — optional beep/desktop notification after each command.
 #
-# NOTIFY: Desktop notifications after command completion  
-#   NOTIFY=1 - Enable desktop notifications
-#   NOTIFY=0 - Disable desktop notifications
-#
-# Examples:
-#   BEEP=1
-#   NOTIFY=0
-#
-# To modify: edit this file or use the commands:
-#   enable_beep / disable_beep
-#   enable_notify / disable_notify
+# Config: ~/.config/shell_utils/shell_utils_notifications.conf with
+#   BEEP=0|1
+#   NOTIFY=0|1
+# The file is parsed with a whitelist, never sourced: a config file is
+# data, not code. Toggle with beep_toggle / notify_toggle (session) or
+# enable_beep / disable_beep / enable_notify / disable_notify (persistent).
+# License: GPLv3 · Credits: Felipe Facundes
 
-BEEP=0
-NOTIFY=0
-EOF
+_shell_utils_notify_conf="${XDG_CONFIG_HOME:-$HOME/.config}/shell_utils/shell_utils_notifications.conf"
+BEEP="${BEEP:-0}"
+NOTIFY="${NOTIFY:-0}"
+
+if [[ ! -f "$_shell_utils_notify_conf" ]]; then
+    mkdir -p "$(dirname "$_shell_utils_notify_conf")" 2>/dev/null || true
+    printf '# shell_utils notifications\nBEEP=0\nNOTIFY=0\n' \
+        > "$_shell_utils_notify_conf" 2>/dev/null || true
 fi
-
-if [[ -f "$CONFIG_FILE" ]]; then
-    source "$CONFIG_FILE"
+if [[ -f "$_shell_utils_notify_conf" ]]; then
+    while IFS='=' read -r _shell_utils_key _shell_utils_value; do
+        case "$_shell_utils_key" in
+            BEEP)   [[ "$_shell_utils_value" == [01] ]] && BEEP="$_shell_utils_value" ;;
+            NOTIFY) [[ "$_shell_utils_value" == [01] ]] && NOTIFY="$_shell_utils_value" ;;
+        esac
+    done < "$_shell_utils_notify_conf"
+    unset _shell_utils_key _shell_utils_value
 fi
+export BEEP NOTIFY
 
-if [[ -n "$ZSH_VERSION" ]]; then
-	precmd() {
-		local exit_status=$?
-		[[ "$BEEP" == 1 ]] && beep_sound
-		[[ "$NOTIFY" == 1 ]] && notify-send "Command finished" "Status: $exit_status"
-	}
-elif [[ -n "$BASH_VERSION" ]] && [[ -z "$PROMPT_COMMAND" ]]; then
-	notifications() {
-		local exit_status=$?
-		[[ "$BEEP" == 1 ]] && beep_sound
-		[[ "$NOTIFY" == 1 ]] && notify-send "Command finished" "Status: $exit_status"
-	}
-
-	PROMPT_COMMAND="notifications; $PROMPT_COMMAND"
-fi
-
-beep_toggle() {
-	local conf_file="$HOME/.config/shell_utils/shell_utils_notifications.conf"
-	if [[ "$BEEP" == 0 ]]; then
-		BEEP=1
-		echo -e "🗹 BEEP temporarily set to: $BEEP\n💡 For persistent setting, edit BEEP in: $conf_file"
-	else
-		BEEP=0
-		echo -e "🗵 BEEP temporarily set to: $BEEP\n💡 For persistent setting, edit BEEP in: $conf_file"
-	fi
+beep_sound() {
+    ("${SHELL_UTILS_HOME:-$HOME/.shell_utils}/scripts/beep-sound" -d &) \
+        >/dev/null 2>&1
 }
 
-notify_toggle() {
-	local conf_file="$HOME/.config/shell_utils/shell_utils_notifications.conf"
-	if [[ "$NOTIFY" == 0 ]]; then
-		NOTIFY=1
-		echo -e "🗹 NOTIFY temporarily set to: $NOTIFY\n💡 For persistent setting, edit NOTIFY in: $conf_file"
-	else
-		NOTIFY=0
-		echo -e "🗵 NOTIFY temporarily set to: $NOTIFY\n💡 For persistent setting, edit NOTIFY in: $conf_file"
-	fi
+_shell_utils_notify_hook() {
+    local exit_status=$?
+    [[ "$BEEP" == 1 ]] && beep_sound
+    if [[ "$NOTIFY" == 1 ]] && command -v notify-send >/dev/null 2>&1; then
+        notify-send "Command finished" "Status: $exit_status"
+    fi
+    return "$exit_status"
 }
 
-unset CONFIG_DIR
-unset CONFIG_FILE
+# Register without clobbering the user's own hooks, and idempotently
+# so reloading the framework never stacks duplicate hooks.
+if [[ -n "${ZSH_VERSION:-}" ]]; then
+    autoload -Uz add-zsh-hook 2>/dev/null || true
+    if (( ${+functions[add-zsh-hook]} )); then
+        add-zsh-hook precmd _shell_utils_notify_hook
+    fi
+elif [[ -n "${BASH_VERSION:-}" ]]; then
+    case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+        "declare -a"*)
+            # Bash >= 5.1 array form: append once.
+            case " ${PROMPT_COMMAND[*]} " in
+                *" _shell_utils_notify_hook "*) ;;
+                *) PROMPT_COMMAND+=(_shell_utils_notify_hook) ;;
+            esac
+            ;;
+        *)
+            # shellcheck disable=SC2128,SC2178 # string form, checked above
+            case ";${PROMPT_COMMAND:-};" in
+                *";_shell_utils_notify_hook;"*) ;;
+                *) PROMPT_COMMAND="_shell_utils_notify_hook${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+            esac
+            ;;
+    esac
+fi
+
+_shell_utils_notify_set() {
+    # $1 = BEEP|NOTIFY, $2 = 0|1, $3 = persist (1) or session only (0)
+    local key="$1" value="$2" persist="${3:-0}"
+    printf -v "$key" '%s' "$value"
+    # shellcheck disable=SC2163 # exports the variable named by $key
+    export "$key"
+    if [[ "$persist" == 1 ]]; then
+        mkdir -p "$(dirname "$_shell_utils_notify_conf")" 2>/dev/null || true
+        local tmp
+        tmp="$(mktemp)" || return 1
+        if [[ -f "$_shell_utils_notify_conf" ]]; then
+            grep -v "^${key}=" "$_shell_utils_notify_conf" > "$tmp" || true
+        fi
+        printf '%s=%s\n' "$key" "$value" >> "$tmp"
+        mv "$tmp" "$_shell_utils_notify_conf"
+    fi
+    printf '%s=%s%s\n' "$key" "$value" \
+        "$([[ "$persist" == 1 ]] && printf ' (saved)' || printf ' (this session)')"
+}
+
+beep_toggle()   { _shell_utils_notify_set BEEP   "$([[ "$BEEP" == 1 ]] && echo 0 || echo 1)"; }
+notify_toggle() { _shell_utils_notify_set NOTIFY "$([[ "$NOTIFY" == 1 ]] && echo 0 || echo 1)"; }
+enable_beep()    { _shell_utils_notify_set BEEP 1 1; }
+disable_beep()   { _shell_utils_notify_set BEEP 0 1; }
+enable_notify()  { _shell_utils_notify_set NOTIFY 1 1; }
+disable_notify() { _shell_utils_notify_set NOTIFY 0 1; }

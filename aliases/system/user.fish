@@ -3,10 +3,13 @@ alias default_user='helps default_user'
 alias my_user_default='default_user'
 alias user_default='default_user'
 
-alias grep='grep --color=auto'
-alias ls='ls --color=auto'
+if test (uname -s) = Linux
+    alias grep='grep --color=auto'
+    alias ls='ls --color=auto'
+end
 
-alias clear='~/.shell_utils/scripts/utils/ascii-theme-select; echo'
+# clear keeps its system meaning; the art variant is clear_art.
+alias clear_art='~/.shell_utils/scripts/utils/ascii-theme-select; echo'
 alias c='clear'
 
 alias clear_wine_shortcuts="rm -rf ~/.local/share/applications/*wine*"

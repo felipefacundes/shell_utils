@@ -1,4 +1,4 @@
-#!/bin/fish
+#!/usr/bin/env fish
 # License: GPLv3
 # Credits: Felipe Facundes
 

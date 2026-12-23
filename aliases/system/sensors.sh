@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias find_temperature_sensor='~/.shell_utils/scripts/get-sensor-temperatures -f'
 alias get_sensor_temperatures='~/.shell_utils/scripts/get-sensor-temperatures -t'
 alias sensor_temperatures='get_sensor_temperatures'

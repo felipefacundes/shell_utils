@@ -1,0 +1,13 @@
+name: tests
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shells and linters
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh fish shellcheck
+      - name: Run test suite
+        run: tests/run.sh
+      - name: Doctor
+        run: bin/shell-utils doctor || true

@@ -1,87 +1,75 @@
-[[ ! -d ~/.oh-my-zsh/custom/plugins/zsh-autosuggestions/ ]] && return
+# supplementary-ghost.zsh — "smart" autosuggestion strategy for
+# zsh-autosuggestions: history, then PATH commands, then local paths.
+#
+# Safety (v2): sourcing this file never touches ~/.zshrc (the old
+# version deleted and replaced it), never uses bash's compgen, and
+# only changes strategy/bindings when you opt in:
+#   export SHELL_UTILS_GHOST_STRATEGY=1   # use the smart strategy
+#   export SHELL_UTILS_GHOST_BIND=1       # bind Ctrl-X to `commands`
+[[ -d ~/.oh-my-zsh/custom/plugins/zsh-autosuggestions ]] || return 0
 
-if grep -q _zsh_autosuggest_strategy_smart ~/.zshrc; then
-    rm -f ~/.zshrc
-    cp -f ~/.shell_utils/utilities/dotfiles/zshrc ~/.zshrc &>/dev/null
-fi
-
-# Smart Ghost-Text
-# Optimized version that caches PATH
-# _zsh_autosuggest_strategy_smart() {
-#     local prefix="$1"
-#     local suggestion=""
-#     local escaped_prefix
-
-#     # Escapes the prefix for safe use in regex (ERE)
-#     escaped_prefix=$(printf "%s" "$prefix" | sed 's/[.[\*^$()+?{|]/\\&/g')
-
-#     # 1. History - gets only commands, ignores timestamps and numbers
-#     suggestion=$(fc -ln -50 2>/dev/null | grep -E "^[[:space:]]*${escaped_prefix}" | sed 's/^[[:space:]]*[0-9]*[[:space:]]*//' | head -1)
-#     suggestion=$(printf "%s" "$suggestion" | head -1 | xargs)
-#     [[ -n "$suggestion" ]] && printf "%s" "$suggestion" && return
-
-#     # 2. PATH commands (with cache) — grep -E here too, for consistency with the escape above
-#     if [[ -z "$_cached_commands" ]]; then
-#         _cached_commands=$(compgen -c 2>/dev/null)
-#     fi
-#     suggestion=$(printf "%s" "$_cached_commands" | grep -E "^${escaped_prefix}" | head -1)
-#     [[ -n "$suggestion" ]] && printf "%s" "$suggestion" && return
-
-#     # 3. Local directories
-#     suggestion=$(find . -maxdepth 1 -type d -name "${prefix}*" 2>/dev/null | head -1 | sed 's|^\./||')
-#     [[ -n "$suggestion" ]] && printf "%s" "${suggestion}/" && return
-
-#     # 4. Local files
-#     suggestion=$(find . -maxdepth 1 -type f -name "${prefix}*" 2>/dev/null | head -1 | sed 's|^\./||')
-#     [[ -n "$suggestion" ]] && printf "%s" "$suggestion" && return
-# }
+typeset -g _shell_utils_cached_commands=""
 
 _zsh_autosuggest_strategy_smart() {
     local prefix="$1"
-    local escaped_prefix
-    local cmd
+    [[ -n "$prefix" ]] || return 0
+    # `suggestion` is owned by the plugin (dynamic scoping): assign,
+    # never declare local.
+    suggestion=""
 
-    # Do NOT declare "local suggestion" here — the plugin already controls this
-    # variable in the caller's scope; due to zsh's dynamic scoping,
-    # assigning without "local" propagates the value outward correctly.
+    # 1. History (most recent match, timestamps stripped, no xargs
+    #    mangling of quotes).
+    local line
+    while IFS= read -r line; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        if [[ "$line" == "$prefix"* ]]; then
+            suggestion="$line"
+            return 0
+        fi
+    done < <(fc -ln -50 2>/dev/null | tail -r 2>/dev/null || fc -ln -50 2>/dev/null)
 
-    escaped_prefix=$(printf "%s" "$prefix" | sed 's/[.[\*^$()+?{|]/\\&/g')
-
-    # 1. History
-    suggestion=$(fc -ln -50 2>/dev/null \
-        | grep -E "^[[:space:]]*${escaped_prefix}" \
-        | sed -E 's/^[[:space:]]*[0-9]*[[:space:]]*//' \
-        | head -1 | xargs)
-    [[ -n "$suggestion" ]] && return
-
-    # 2. PATH commands (with cache) — without regex, no escaping risk
-    if [[ -z "$_cached_commands" ]]; then
-        _cached_commands=$(compgen -c 2>/dev/null)
+    # 2. PATH commands from zsh's own command hash (compgen is bash).
+    if [[ -z "$_shell_utils_cached_commands" ]]; then
+        _shell_utils_cached_commands="${(F)${(k)commands}}"
     fi
-    for cmd in ${(f)_cached_commands}; do
+    local cmd
+    for cmd in ${(f)_shell_utils_cached_commands}; do
         if [[ "$cmd" == "$prefix"* ]]; then
             suggestion="$cmd"
-            return
+            return 0
         fi
     done
 
-    # 3. Local directories
-    suggestion=$(command find . -maxdepth 1 -type d -name "${prefix}*" 2>/dev/null | head -1 | sed 's|^\./||')
-    if [[ -n "$suggestion" ]]; then
-        suggestion="${suggestion}/"
-        return
-    fi
-
-    # 4. Local files
-    suggestion=$(command find . -maxdepth 1 -type f -name "${prefix}*" 2>/dev/null | head -1 | sed 's|^\./||')
+    # 3. Local directories, then files. Literal prefix match via glob
+    #    qualifiers: a prefix containing * ? [ is data, not a pattern.
+    local entry
+    for entry in ./*(N/); do
+        entry="${entry#./}"
+        if [[ "$entry" == "$prefix"* ]]; then
+            suggestion="${entry}/"
+            return 0
+        fi
+    done
+    for entry in ./*(N.); do
+        entry="${entry#./}"
+        if [[ "$entry" == "$prefix"* ]]; then
+            suggestion="$entry"
+            return 0
+        fi
+    done
 }
 
-# Simplified and safe cache management
-if type add-zsh-hook &>/dev/null; then
-    autoload -U add-zsh-hook
-    (add-zsh-hook precmd 'unset _cached_commands') &>/dev/null
+# Cache invalidation hook, registered in THIS shell (the old version
+# ran add-zsh-hook in a subshell, so the hook never existed).
+autoload -Uz add-zsh-hook 2>/dev/null || true
+if (( ${+functions[add-zsh-hook]} )); then
+    _shell_utils_ghost_clear_cache() { _shell_utils_cached_commands=""; }
+    add-zsh-hook precmd _shell_utils_ghost_clear_cache
 fi
 
-ZSH_AUTOSUGGEST_STRATEGY=smart
-
-bindkey -s '\ex' 'commands\n'
+if [[ "${SHELL_UTILS_GHOST_STRATEGY:-}" == "1" ]]; then
+    ZSH_AUTOSUGGEST_STRATEGY=smart
+fi
+if [[ "${SHELL_UTILS_GHOST_BIND:-}" == "1" ]]; then
+    bindkey -s '\ex' 'commands\n'
+fi

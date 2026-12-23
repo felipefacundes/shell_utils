@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# remote-script — download a remote shell script, show it, then run it.
+#
+# Replaces the old `bash <(curl -s URL)` aliases, which executed remote
+# code sight unseen, hid network errors and had no integrity check.
+#
+# Usage: remote-script [--yes] [--sha256 HEX] URL [args...]
+#   Downloads to a temp file, prints its SHA-256 and first lines, and
+#   asks for confirmation unless --yes. With --sha256 the download must
+#   match exactly or nothing runs.
+# License: GPLv3 · Credits: Felipe Facundes
+set -euo pipefail
+
+usage() { printf 'Usage: %s [--yes] [--sha256 HEX] URL [args...]\n' "${0##*/}"; }
+
+assume_yes=0
+expected_sha=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --yes|-y) assume_yes=1; shift ;;
+        --sha256) expected_sha="${2:-}"; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; break ;;
+        -*) printf 'remote-script: unknown option: %s\n' "$1" >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
+
+url="${1:-}"
+[[ -n "$url" ]] || { usage >&2; exit 2; }
+shift
+case "$url" in
+    https://*) ;;
+    *) printf 'remote-script: only https:// URLs are accepted\n' >&2; exit 2 ;;
+esac
+command -v curl >/dev/null || { printf 'remote-script: curl not found\n' >&2; exit 1; }
+
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+curl -fsSL "$url" -o "$tmp"
+
+actual_sha="$(sha256sum "$tmp" | awk '{print $1}')"
+printf 'remote-script: %s\n  sha256: %s\n  size:   %s bytes\n' \
+    "$url" "$actual_sha" "$(wc -c < "$tmp")"
+if [[ -n "$expected_sha" && "$actual_sha" != "$expected_sha" ]]; then
+    printf 'remote-script: SHA-256 mismatch, refusing to run\n' >&2
+    exit 1
+fi
+
+printf '%s\n' '--- first 20 lines ---'
+head -n 20 "$tmp"
+printf '%s\n' '----------------------'
+
+if [[ "$assume_yes" != 1 ]]; then
+    read -r -p 'Run this script? [y/N] ' reply || exit 1
+    [[ "$reply" == [yYsS]* ]] || { printf 'remote-script: aborted\n'; exit 1; }
+fi
+
+bash "$tmp" "$@"

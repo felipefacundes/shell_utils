@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -28,13 +28,8 @@ Installation of Dependencies:
 
 import os
 import sys
-import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-import matplotlib.patches as patches
-import matplotlib.image as mpimg
-from PIL import Image, ImageFilter
-from matplotlib.offsetbox import OffsetImage, AnnotationBbox
+from PIL import Image
 import cv2
 import extcolors
 from colormap import rgb2hex

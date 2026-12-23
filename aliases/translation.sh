@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias en_us='echo -e "trans -b :en-us\n"; trans -b :en-us'
 alias pt_br='echo -e "trans -b :pt-br\n"; trans -b :pt-br'
 alias pt_pt='echo -e "trans -b :pt-pt\n"; trans -b :pt-pt'

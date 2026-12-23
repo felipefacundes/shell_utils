@@ -1,3 +1,6 @@
+# docker-manager zsh completion. Source after compinit, or let
+# this file initialise it if needed.
+(( ${+functions[compdef]} )) || { autoload -Uz compinit && compinit; }
 # docker-manager-completion.zsh
 
 # docker-manager zsh completion
@@ -6,7 +9,6 @@ compdef _docker_manager docker-manager
 _docker_manager() {
     local -a commands
     local curcontext="$curcontext" state line
-    typeset -A opt_args
     
     commands=(
         'run:Create and start new container'

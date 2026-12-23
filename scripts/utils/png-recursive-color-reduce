@@ -1,36 +1,49 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
-
-# Enable globstar (for ** to work in Bash)
-shopt -s globstar
-
-# Process all PNGs recursively
-for file in **/*.png; do
-    if [[ -f "$file" ]]; then
-        echo "Optimizing: $file"
-        
-        # Create a temporary file
-        temp_file="${file%.*}.temp.png"
-        
-        # Apply optimization with magick
-        magick "$file" \
-            -strip \
-            -define png:compression-level=9 \
-            -define png:exclude-chunk=all \
-            -colors 1000 \
-            "$temp_file"
-        
-        # Replace original with optimized version (if magick succeeded)
-        if [[ -f "$temp_file" ]]; then
-            rm "$file"
-            mv "$temp_file" "$file"
-            optipng -o7 -nc "$file"
-            echo "✅ $file successfully optimized."
-        else
-            echo "❌ Failed to optimize $file."
+# png-recursive-color-reduce — lossy PNG optimisation (max 1000 colours).
+# Usage: png-recursive-color-reduce [--yes] [--dry-run] [DIR]
+# Lossy means lossy: confirm first, temp files are private mktemp
+# files (a stale .temp.png can never be promoted over your original),
+# and the original is replaced only by a verified non-empty result.
+# License: GPLv3 · Credits: Felipe Facundes
+set -uo pipefail
+assume_yes=0 dry_run=0 dir="."
+for arg in "$@"; do
+    case "$arg" in
+        --yes|-y) assume_yes=1 ;;
+        --dry-run) dry_run=1 ;;
+        -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*) echo "png-recursive-color-reduce: unknown option: $arg" >&2; exit 2 ;;
+        *) dir="$arg" ;;
+    esac
+done
+[[ -d "$dir" ]] || { echo "not a directory: $dir" >&2; exit 1; }
+command -v magick >/dev/null || { echo 'magick not found' >&2; exit 1; }
+mapfile -d '' files < <(find "$dir" -type f -iname '*.png' -print0 | sort -z)
+echo "${#files[@]} PNG(s) under $dir"
+[[ ${#files[@]} -eq 0 ]] && exit 0
+if [[ "$dry_run" == 1 ]]; then
+    printf 'dry-run: would reduce %s\n' "${files[@]}"; exit 0
+fi
+if [[ "$assume_yes" != 1 ]]; then
+    read -r -p 'Lossy-optimise in place (1000 colours, no backup)? [y/N] ' reply
+    [[ "$reply" == [yYsS]* ]] || { echo 'aborted'; exit 1; }
+fi
+errors=0
+for file in "${files[@]}"; do
+    tmp="$(mktemp --suffix=.png)"
+    if magick "$file" -strip -define png:compression-level=9 \
+            -define png:exclude-chunk=all -colors 1000 "$tmp" \
+        && [[ -s "$tmp" ]]; then
+        if command -v optipng >/dev/null; then
+            optipng -o7 -nc "$tmp" >/dev/null 2>&1 || true
         fi
+        mv "$tmp" "$file"
+        echo "✅ $file"
+    else
+        echo "❌ failed, original kept: $file" >&2
+        rm -f "$tmp"
+        errors=$((errors + 1))
     fi
 done
-
-echo "Done!"
+echo "Done! Errors: $errors"
+[[ "$errors" -eq 0 ]]

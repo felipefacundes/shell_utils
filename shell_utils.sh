@@ -1,200 +1,154 @@
-zsh_history=~/.zsh_history
-bash_history=~/.bash_history
-shell_utils=~/.shell_utils
-shell_utils_users=~/.local/share/shell_utils
-shell_utils_configs=~/.config/shell_utils
+# shellcheck shell=bash
+# shell_utils.sh — framework loader for Bash (>= 4) and Zsh.
+#
+# Source this file from your rc:
+#   export SHELL_UTILS_HOME="$HOME/.shell_utils"   # optional, this is default
+#   [ -f "$SHELL_UTILS_HOME/shell_utils.sh" ] && . "$SHELL_UTILS_HOME/shell_utils.sh"
+#
+# Design rules (v2):
+#   * Deterministic load order (LC_ALL=C sort) — same winner on every machine.
+#   * Nothing is written inside the repository tree.
+#   * No network, no clone, no rc rewriting, no history mutation at startup.
+#     Those are opt-in: SHELL_UTILS_AUTO_UPDATE=1, SHELL_UTILS_ASCII=1,
+#     SHELL_UTILS_HISTORY_SECURITY=1, SHELL_UTILS_SMARTCD=1.
+#   * A broken module is reported by name and skipped; the shell survives.
+#   * SHELL_UTILS_PROFILE=minimal loads priority+variables only.
+#     SHELL_UTILS_DEBUG=1 prints per-module load time.
+#     SHELL_UTILS_QUIET=1 silences load warnings.
+# License: GPLv3 · Credits: Felipe Facundes
 
-# DEBUG log on/off
-# exec 2>/tmp/shell_utils_debug
-
-typeset -A MESSAGES
-
-if [[ -n "$ZSH_VERSION" ]]; then
-
-    lang_lc=${LANG:l}
-
-    if [[ "$lang_lc" == pt_* ]]; then
-        MESSAGES=(
-            user_load_error "Aviso: Erro ao carregar o arquivo do usuário: %s"
-            clone_error     "shell_utils: erro no clone — pulando carga"
-        )
-    elif [[ "$lang_lc" == es_* ]]; then
-        MESSAGES=(
-            user_load_error "Advertencia: Error al cargar el archivo del usuario: %s"
-            clone_error     "shell_utils: error al clonar — omitiendo carga"
-        )
-    else
-        MESSAGES=(
-            user_load_error "Warning: Error loading user file: %s"
-            clone_error     "shell_utils: clone error — skipping load"
-        )
-    fi
-
-elif [[ -n "$BASH_VERSION" ]]; then
-
-    # Check the system language and assign messages accordingly
-    if [[ "${LANG,,}" == pt_* ]]; then
-        MESSAGES=(
-            ["user_load_error"]="Aviso: Erro ao carregar o arquivo do usuário: %s"
-            ["clone_error"]="shell_utils: erro no clone — pulando carga"
-        )
-    elif [[ "${LANG,,}" == es_* ]]; then
-        MESSAGES=(
-            ["user_load_error"]="Advertencia: Error al cargar el archivo del usuario: %s"
-            ["clone_error"]="shell_utils: error al clonar — omitiendo carga"
-        )
-    else
-        MESSAGES=(
-            ["user_load_error"]="Warning: Error loading user file: %s"
-            ["clone_error"]="shell_utils: clone error — skipping load"
-        )
-    fi
-
-else
-    printf '%s\n' 'Supported only in Bash or Zsh.' >&2
+if [[ -z "${BASH_VERSION:-}" && -z "${ZSH_VERSION:-}" ]]; then
+    printf '%s\n' 'shell_utils: supported only in Bash or Zsh.' >&2
     return 1 2>/dev/null || exit 1
 fi
 
-if [[ -n "$TERMUX_VERSION" ]]; then
-    USER=$(id -un) || USER=$LOGNAME
-    export USER
+if [[ -n "${BASH_VERSION:-}" && "${BASH_VERSINFO[0]:-0}" -lt 4 ]]; then
+    printf '%s\n' 'shell_utils: Bash >= 4 required.' >&2
+    return 1 2>/dev/null || exit 1
 fi
 
-# Path to your shell_utils installation.
-clone_shell_utils() {
-    if [[ -d "$shell_utils" ]]; then
-        return 0
-    fi
-    if ! git clone --depth 1 https://github.com/felipefacundes/shell_utils "$shell_utils"; then
-        printf '%s\n' "${MESSAGES[clone_error]}" >&2
-        return 1
-    fi
-}
+SHELL_UTILS_HOME="${SHELL_UTILS_HOME:-$HOME/.shell_utils}"
+SHELL_UTILS_VERSION="2.0.0"
+export SHELL_UTILS_HOME SHELL_UTILS_VERSION
 
-clone_shell_utils || { return 1 2>/dev/null || exit 1; }
-
-# Backward compatibility: migrate legacy config directory
-old_config="$HOME/.shell_utils_configs"
-if [ -d "$old_config" ] && [ "$old_config" != "$shell_utils_configs" ]; then
-    echo "Migrating legacy config from $old_config to $shell_utils_configs ..."
-
-    # Ensure destination exists
-    mkdir -p "$shell_utils_configs"
-
-    # Copy everything, including hidden files, without overwriting existing ones
-    if cp -an "$old_config"/. "$shell_utils_configs"/ 2>/dev/null; then
-        # Update shell rc files that still reference the old path
-        for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile" \
-                  "$HOME/.config/fish/config.fish"; do
-            if [ -f "$rc" ] && grep -q '\.shell_utils_configs' "$rc" 2>/dev/null; then
-                cp -p "$rc" "$rc.bak.$(date +%Y%m%d%H%M%S)"
-                sed -i 's|\.shell_utils_configs|.config/shell_utils|g' "$rc"
-                echo "Updated $rc (backup saved)"
-            fi
-        done
-
-        # Mark the old directory as migrated instead of deleting it
-        mv "$old_config" "${old_config}.migrated"
-        echo "Legacy config migrated. Old directory renamed to ${old_config}.migrated"
-    else
-        echo "Warning: failed to migrate legacy config; leaving $old_config untouched." >&2
-    fi
+if [[ ! -d "$SHELL_UTILS_HOME" ]]; then
+    printf 'shell_utils: %s not found. Install with install.sh first.\n' \
+        "$SHELL_UTILS_HOME" >&2
+    return 1 2>/dev/null || exit 1
 fi
 
-# Path to your shell_utils configs
-if [ ! -d "$shell_utils_configs" ]; then
-    mkdir -p "$shell_utils_configs"
+_shell_utils_user_home="${XDG_DATA_HOME:-$HOME/.local/share}/shell_utils"
+_shell_utils_config_home="${XDG_CONFIG_HOME:-$HOME/.config}/shell_utils"
+
+case "${LANG:-}" in
+    pt_*|PT_*) _shell_utils_load_error='Aviso: erro ao carregar o módulo: %s' ;;
+    es_*|ES_*) _shell_utils_load_error='Advertencia: error al cargar el módulo: %s' ;;
+    *)         _shell_utils_load_error='Warning: error loading module: %s' ;;
+esac
+
+# Legacy config directory: warn, never rewrite rc files behind your back.
+if [[ -d "$HOME/.shell_utils_configs" && "$-" == *i* && -z "${SHELL_UTILS_QUIET:-}" ]]; then
+    printf 'shell_utils: legacy config at ~/.shell_utils_configs; move it to %s when convenient.\n' \
+        "$_shell_utils_config_home" >&2
 fi
 
-for d in priority variables functions aliases scripts/helps/markdowns scripts/utils; do
-    [[ -d "$shell_utils_users/$d" ]] || mkdir -p "$shell_utils_users/$d"
+mkdir -p "$_shell_utils_config_home" 2>/dev/null || true
+for _shell_utils_dir in priority variables functions aliases \
+        scripts/helps/markdowns scripts/utils; do
+    mkdir -p "$_shell_utils_user_home/$_shell_utils_dir" 2>/dev/null || true
 done
+unset _shell_utils_dir
 
-# Loops through all .sh files in the source directory and its subdirectories
-sourced() {
-    local source_dir="${1:-}"
-    [[ -n "$source_dir" ]] || return
+# Append framework commands to PATH (append, never prepend: system
+# commands always win name collisions) — idempotently, so reloading
+# the shell never grows PATH.
+_shell_utils_path_append() {
+    case ":$PATH:" in
+        *":$1:"*) ;;
+        *) PATH="${PATH:+$PATH:}$1" ;;
+    esac
+}
+_shell_utils_path_append "$SHELL_UTILS_HOME/bin"
+_shell_utils_path_append "$SHELL_UTILS_HOME/scripts"
+_shell_utils_path_append "$SHELL_UTILS_HOME/scripts/utils"
+export PATH
+unset -f _shell_utils_path_append
 
-    local output_file="${source_dir}.sh"
-    local tmp; tmp=$(mktemp "${TMPDIR:-/tmp}/sourced.XXXXXX") || return
-
-    [[ -d "$source_dir" ]] || { rm -f -- "$output_file" "$tmp"; return; }
-
-    ( set +C; find "$source_dir" -type f -name '*.sh' -exec printf '. %q\n' {} + >| "$tmp" 2>>"${TMPDIR:-/tmp}/shell_utils_sourced.log" )
-
-    if [[ -s "$tmp" ]]; then
-        cmp -s "$tmp" "$output_file" || mv -f -- "$tmp" "$output_file" 2>>"${TMPDIR:-/tmp}/shell_utils_sourced.log"
+_shell_utils_now_ms() {
+    if [[ -n "${EPOCHREALTIME:-}" ]]; then
+        printf '%s' "${EPOCHREALTIME/./}"
     else
-        rm -f -- "$output_file"
-    fi
-    rm -f -- "$tmp"
-}
-
-load_path() {
-    local name="${1:-}"
-    [[ -n "$name" ]] || return
-
-    sourced "${shell_utils}/${name}"
-    
-    # shellcheck source=/dev/null
-    if [[ -f "${shell_utils}/${name}.sh" ]]; then
-        . "${shell_utils}/${name}.sh" || true
-    fi
-
-    [[ -d "${shell_utils_users}/${name}" ]] || mkdir -p "${shell_utils_users}/${name}"
-
-    sourced "${shell_utils_users}/${name}"
-
-    # shellcheck source=/dev/null
-    if [[ -f "${shell_utils_users}/${name}.sh" ]]; then 
-        . "${shell_utils_users}/${name}.sh" \
-            || { printf '%s\n' "${MESSAGES[user_load_error]//%s/${name}.sh}" >&2; }
+        printf '0'
     fi
 }
+if [[ -n "${ZSH_VERSION:-}" ]]; then
+    zmodload zsh/datetime 2>/dev/null || true
+fi
 
-# Priority
-# What should be started before
-load_path priority
-load_path variables
-load_path functions
-########################################
-############### ALIASES ###############
-# Example aliases:
-# alias bashconfig="vim ~/.bashrc"
-# alias zshconfig="vim ~/.zshrc"
-load_path aliases
+# Source every *.sh under $1 in deterministic order; report failures.
+_shell_utils_load_dir() {
+    local dir="$1" file start end
+    [[ -d "$dir" ]] || return 0
+    while IFS= read -r file; do
+        [[ -n "$file" ]] || continue
+        start="$(_shell_utils_now_ms)"
+        # shellcheck source=/dev/null
+        if ! . "$file"; then
+            if [[ -z "${SHELL_UTILS_QUIET:-}" ]]; then
+                # shellcheck disable=SC2059
+                printf "$_shell_utils_load_error\n" "$file" >&2
+            fi
+        fi
+        if [[ -n "${SHELL_UTILS_DEBUG:-}" ]]; then
+            end="$(_shell_utils_now_ms)"
+            printf 'shell_utils: %s (%s us)\n' "${file#"$SHELL_UTILS_HOME"/}" \
+                "$((end - start))" >&2
+        fi
+    done < <(command find "$dir" -type f -name '*.sh' 2>/dev/null | LC_ALL=C command sort)
+}
 
-##### History
-[[ -f "$zsh_history" ]] || touch "$zsh_history"
-[[ -f "$bash_history" ]] || touch "$bash_history"
+_shell_utils_categories="priority variables functions aliases"
+if [[ "${SHELL_UTILS_PROFILE:-full}" == "minimal" ]]; then
+    _shell_utils_categories="priority variables"
+fi
 
-##### SECURITY
-"$shell_utils/scripts/utils/shell-history-security" || true
+for _shell_utils_category in $_shell_utils_categories; do
+    _shell_utils_load_dir "$SHELL_UTILS_HOME/$_shell_utils_category"
+    _shell_utils_load_dir "$_shell_utils_user_home/$_shell_utils_category"
+done
+unset _shell_utils_category _shell_utils_categories
 
+# Interactive-only, opt-in extras. Nothing here runs by default:
+# a shell prompt must never wait on the network or a pager.
 if [[ "$-" == *i* ]]; then
-    # Load ASCII Theme Art
-    # ( "$shell_utils/scripts/utils/ascii-theme-select" & ) || true
-    "$shell_utils/scripts/utils/ascii-theme-select" || true
-
-    # SHELL_UTILS AUTO UPDATE
-    "$shell_utils/scripts/utils/shell-utils-update" || true
-fi
-
-########################################
-# NOTE: MESSAGES is unset before sourcing external scripts so each
-# sourced script can define its own localized MESSAGES array without
-# colliding with this one.
-unset -f sourced load_path 2>/dev/null
-unset shell_utils shell_utils_users shell_utils_configs lang_lc old_config MESSAGES 2>/dev/null
-########################################
-
-#shellcheck source=/dev/null
-if [[ -n "$BASH_VERSION" ]]; then
-	. ~/.shell_utils/utilities/sources/install-bash-smartcd || true
-fi
-
-if [[ -n "$TERMUX_VERSION" ]]; then
-    if [[ -d /sdcard ]]; then
-        cd /sdcard || true
+    if [[ "${SHELL_UTILS_HISTORY_SECURITY:-}" == "1" ]]; then
+        "$SHELL_UTILS_HOME/scripts/utils/shell-history-security" || true
+    fi
+    # ASCII theme: on when SHELL_UTILS_ASCII=1, or when the user
+    # already has a theme config (that file IS their opt-in; the old
+    # loader always ran it). SHELL_UTILS_ASCII=0 forces it off.
+    if [[ "${SHELL_UTILS_ASCII:-}" == "1" ]] || \
+       { [[ "${SHELL_UTILS_ASCII:-}" != "0" ]] && \
+         [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/shell_utils/ascii_themes_select.conf" ]]; }; then
+        "$SHELL_UTILS_HOME/scripts/utils/ascii-theme-select" || true
+    fi
+    if [[ "${SHELL_UTILS_AUTO_UPDATE:-}" == "1" ]]; then
+        "$SHELL_UTILS_HOME/scripts/utils/shell-utils-update" || true
+    fi
+    if [[ "${SHELL_UTILS_SMARTCD:-}" == "1" && -n "${BASH_VERSION:-}" \
+          && -f "$SHELL_UTILS_HOME/utilities/sources/install-bash-smartcd" ]]; then
+        # shellcheck source=/dev/null
+        . "$SHELL_UTILS_HOME/utilities/sources/install-bash-smartcd" || true
+    fi
+    if [[ "${SHELL_UTILS_SU_ALIAS:-}" == "1" ]]; then
+        alias su='shell-utils'
     fi
 fi
+
+if [[ -n "${TERMUX_VERSION:-}" && "${SHELL_UTILS_TERMUX_CD:-}" == "1" \
+      && -d /sdcard ]]; then
+    cd /sdcard || true
+fi
+
+unset -f _shell_utils_load_dir _shell_utils_now_ms
+unset _shell_utils_user_home _shell_utils_config_home _shell_utils_load_error

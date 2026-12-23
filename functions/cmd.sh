@@ -1,24 +1,17 @@
+# shellcheck shell=bash
+# commands — pick a command from the framework catalogue (scripts/commands)
+# and add the selection to shell history without executing it.
 commands() {
-    # Clear the temporary file before starting
-    if [[ -z $TMPDIR ]]; then
-        TMPDIR="/tmp"
-    fi
-    : tee "$TMPDIR/cmd_selected"
-    
-    # Execute cmd in print mode
-    command commands
-    
-    # Read the selected command
+    local tmpdir="${TMPDIR:-/tmp}"
+    local selected_file="$tmpdir/cmd_selected"
+    # Actually truncate: the old `: tee file` was a no-op (`:` ignores
+    # its arguments), so a stale selection could be replayed.
+    : > "$selected_file" || return 1
+    command commands || return $?
     local selected
-
-
-    selected=$(cat "$TMPDIR/cmd_selected" 2>/dev/null)
-    
-    # If nothing was selected, return
-    [[ -z "$selected" ]] && return 0
-    
-    # Add to history (compatible with bash and zsh)
-    if [[ -n "$ZSH_VERSION" ]]; then
+    selected="$(cat "$selected_file" 2>/dev/null)"
+    [[ -n "$selected" ]] || return 0
+    if [[ -n "${ZSH_VERSION:-}" ]]; then
         print -s "$selected"
     else
         history -s "$selected"

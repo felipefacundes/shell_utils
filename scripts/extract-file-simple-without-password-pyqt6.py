@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -24,6 +24,7 @@ Installation of Dependencies:
 import sys
 import os
 import subprocess
+from archive_tools import extract_command, run_streaming
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox, QInputDialog, QVBoxLayout, QWidget, QTextEdit
 
 class OutputWindow(QWidget):
@@ -40,67 +41,18 @@ class OutputWindow(QWidget):
         self.text_edit.append(text)
 
 def extract(file, folder, output_window):
-    extension = os.path.splitext(file)[1].lower()
-
-    command = ""
-
-    if extension == '.tar.bz2':
-        command = f"tar xvjf {file} -C {folder}"
-    elif extension == '.tar.gz':
-        command = f"tar xvzf {file} -C {folder}"
-    elif extension == '.tar.xz':
-        command = f"tar xvJf {file} -C {folder}"
-    elif extension == '.lzma':
-        command = f"unlzma {file} -c > {folder}"
-    elif extension == '.bz2':
-        command = f"bunzip2 {file} -c > {folder}"
-    elif extension == '.rar':
-        command = f"unrar x -ad {file} {folder}"
-    elif extension == '.gz':
-        command = f"gunzip {file} -c > {folder}"
-    elif extension == '.tar':
-        command = f"tar xvf {file} -C {folder}"
-    elif extension == '.tbz2':
-        command = f"tar xvjf {file} -C {folder}"
-    elif extension == '.tgz':
-        command = f"tar xvzf {file} -C {folder}"
-    elif extension == '.zip':
-        command = f"unzip {file} -d {folder}"
-    elif extension == '.z':
-        command = f"uncompress {file} -c > {folder}"
-    elif extension == '.7z':
-        command = f"7z x {file} -o{folder}"
-    elif extension == '.iso':
-        command = f"7z x {file} -o{folder}"
-    elif extension == '.xz':
-        command = f"unxz {file} -c > {folder}"
-    elif extension == '.exe':
-        command = f"cabextract {file} -d {folder}"
-
-    if command:
-        process = subprocess.Popen(
-            command,
-            shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT
-        )
-
-        output = ""
-        while True:
-            line = process.stdout.readline().decode().strip()
-            if not line and process.poll() is not None:
-                break
-
-            output += line + "\n"
-            output_window.append_output(line)
-
-        with open(os.path.join(folder, "extraction_output.txt"), "w") as file:
-            file.write(output)
-
-        if process.returncode == 0:
-            QMessageBox.information(None, "Success", "File extracted successfully!")
-        else:
-            QMessageBox.critical(None, "Error", "An error occurred during extraction!")
+    argv, stdout_path = extract_command(file, folder)
+    if argv is None:
+        QMessageBox.critical(None, "Error", "Unsupported file extension!")
+        return
+    returncode, output = run_streaming(argv, output_window,
+                                       stdout_path=stdout_path)
+    with open(os.path.join(folder, "extraction_output.txt"), "w") as log:
+        log.write(output)
+    if returncode == 0:
+        QMessageBox.information(None, "Success", "File extracted successfully!")
+    else:
+        QMessageBox.critical(None, "Error", "An error occurred during extraction!")
 
 def extract_dialog():
     while True:

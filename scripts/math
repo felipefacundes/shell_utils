@@ -26,7 +26,7 @@ cat <<EOF
     -a|-awk,
                 command: awk 'BEGIN {print 2+2}'
     -p|-python,
-                command: python -c 'import math; print(2+2)'
+                command: python3 -c 'import math; print(2+2)'
 
     -pe|-perl,
                 command: perl -e 'print 2+2'
@@ -36,29 +36,35 @@ EOF
     exit 0
 fi
 
+mode=perl
 case $1 in
-    -s|-shell) 
-        shift
-        result=$(($@))
-        ;;
-    -b|-bc) 
-        shift
-        result=$(echo "$@" | bc -l)
-        ;;
-    -a|-awk) 
-        shift
-        result=$(awk "BEGIN {print $@}")
-        ;;
-    -p|-py|-python) 
-        shift
-        result=$(python -c "import math; print($@)")
-        ;;
-    -pe|-perl) 
-        shift
-        result=$(perl -e "print $@")
-        ;;
-    *) 
-        result=$(perl -E "say $@")
-        ;;
+    -s|-shell) mode=shell; shift ;;
+    -b|-bc) mode=bc; shift ;;
+    -a|-awk) mode=awk; shift ;;
+    -p|-py|-python) mode=python; shift ;;
+    -pe|-perl) mode=perl; shift ;;
 esac
-eval echo "$result"
+expr="$*"
+if [[ -z $expr ]]; then
+    echo "Usage: ${0##*/} [-s|-b|-a|-p|-pe] EXPRESSION" >&2
+    exit 2
+fi
+case $mode in
+    shell)
+        # Shell arithmetic only accepts digits and operators: anything
+        # else would be code execution, not calculation.
+        if [[ ! $expr =~ ^[0-9+*/%().[:space:]-]+$ ]]; then
+            echo "${0##*/}: invalid arithmetic expression: $expr" >&2
+            exit 2
+        fi
+        result=$((expr))
+        ;;
+    bc) result=$(printf '%s\n' "$expr" | bc -l) ;;
+    awk) result=$(awk -v e="$expr" 'BEGIN { print e }') ;;
+    python)
+        result=$(python3 -c 'import math, sys
+print(eval(sys.argv[1], {"__builtins__": {}}, vars(math)))' "$expr")
+        ;;
+    perl) result=$(perl -E 'say eval $ARGV[0]' -- "$expr") ;;
+esac
+printf '%s\n' "$result"

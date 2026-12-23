@@ -3,7 +3,7 @@
 [![pt-BR](https://img.shields.io/badge/lang-pt--BR-green.svg)](./README_pt.md) [![es](https://img.shields.io/badge/lang-es-yellow.svg)](./README_es.md) [![en](https://img.shields.io/badge/lang-en-red.svg)](./README.md)
 
 <div align="center">
-  
+
 ![Shell Utils Logo](./icons/logo.png)
 
 *A Dynamic Collection of Shell Scripts with Educational Purpose*
@@ -17,125 +17,240 @@
 
 ## 🌟 Overview
 
-Shell Utils is an educational framework designed to make shell programming accessible and powerful. It is the result of exhaustive work over many years, now available on GitHub. With over 400 documented scripts, it serves both beginners and advanced users. Its main differentiator is the ability to interact with the main shells: **Bash, Zsh, and Fish**.
+Shell Utils is a framework for **Bash, Zsh and Fish** built over many
+years: **439 scripts**, **2,634 aliases**, functions, environment
+variables, completions, tutorials and ASCII-art themes — **3,779
+catalogued entries** in total. Version 2.0 rebuilds the core so the
+whole collection is safe to load at every shell startup and easy to
+drive from scripts and **AI agents** (Muse, GPT, Claude, …) as well
+as by hand.
 
-This repository aims to extend the shell and contain useful and readable functions that help developers maintain their scripts more easily and organized.
+Design rules of the 2.0 core:
 
-✅ Includes third-party scripts, such as those from [Fred's Imagemagick](http://www.fmwconcepts.com/imagemagick/index.php) *(credits maintained in the scripts)*.
+- **Startup has no side effects.** Loading the framework does no
+  network, no clone, no rc rewrite, no history mutation, no ASCII
+  art. Every extra is opt-in (see [Opt-ins](#-opt-in-extras)).
+- **System commands are never hijacked.** `curl`, `ssh`, `dd`,
+  `clear`, `reboot`, … always mean the system tool. Framework
+  variants have their own names (`curl_help`, `clear_art`,
+  `reboot_wait`, …). See [docs/MIGRATION.md](docs/MIGRATION.md).
+- **Deterministic loading.** Modules load in sorted order, a broken
+  module is reported by name and skipped, and your shell survives.
+- **PATH is append-only and idempotent.** System binaries win name
+  collisions; reloading never grows PATH. `scripts/faqs` is
+  deliberately *not* on PATH — it contains files named `find`,
+  `curl`, `dd`, `ssh` that would shadow system commands.
+- **Config is data, not code.** User config files are parsed with a
+  whitelist, never `source`d.
+- **One CLI for everything:** `shell-utils`, with `--json` output,
+  honest exit codes and risk labels. See
+  [docs/AI-AGENTS.md](docs/AI-AGENTS.md).
 
-### ✨ Key Features
-
-- Dynamic recognition of scripts, functions, variables, and aliases
-- Comprehensive documentation and help menus
-- Cross-shell compatibility (fish, zsh, bash)
-- Rich collection of utility scripts
-- Educational resources and tutorials
-- **Persistent folder structure** for user customizations that are not affected by framework updates
-
-📌 The `help_shell` script lists functions like `docker_help` (to assist with using docker), providing quick tutorials on Linux commands. To create a simple function, just create a `function.sh` file and store it in `~/.local/share/shell_utils/scripts/helps/`. The `help_shell` script will be able to read them and show a complete list of pedagogical functions and much more.
-
-## 📁 Directory Structure
-
-```bash
-~/.shell_utils/
-├── scripts/     # Main scripts
-│   ├── faqs/    # Tutorial scripts and guides
-│   └── helps/   # Educational helper functions
-├── functions/   # Custom functions
-├── variables/   # Environment variables
-└── aliases/     # Shell aliases
-```
-
-## 🛡️ Persistent Structure for Users
-
-To ensure your customizations are preserved during automatic framework updates, use the persistent directory structure:
-
-```bash
-~/.local/share/shell_utils/
-├── functions/   # Your custom functions (safe from updates)
-├── variables/   # Your custom environment variables
-├── aliases/     # Your custom aliases
-├── priority/    # Scripts with loading priority
-└── scripts/
-    ├── utils/   # Your utility scripts
-    └── helps/
-        └── markdowns/  # Your custom documentation
-```
-
-### 🔄 How It Works:
-- **`~/.shell_utils/`** - Main framework (updatable via Git)
-- **`~/.local/share/shell_utils/`** - Your customizations (persistent and safe)
-- **Loading Order**: First the framework, then your customizations
-- **Automatic Updates**: Your files in `~/.local/share/shell_utils/` are never overwritten
-
-### 💡 To Add Your Customizations:
-```bash
-# Your custom functions
-vim ~/.local/share/shell_utils/functions/my_function.sh
-
-# Your custom aliases  
-vim ~/.local/share/shell_utils/aliases/my_aliases.sh
-
-# Your environment variables
-vim ~/.local/share/shell_utils/variables/my_variables.sh
-```
-
-## 🔧 Resources and Tools
-
-- **Alarm**: Multilingual alarm, with ability to run external commands, snooze function, and much more.
-- **Markdown Reader**: An enhanced markup reader combining clean formatting with optional syntax highlighting.
-- **Calendar**: Complete calendar with holiday support
-- **Video Tools**: Screen recorder and video managers
-- **Audio Tools**: Generate audio frequencies and sound managers
-- **Image Processing Tools**: Convert, resize, and manipulate images
-- **Theme Management**:
-  - GRUB themes
-  - Terminal themes
-  - ASCII art collections
-- **Color Utilities**:
-  - ANSI color palette
-  - Hex to ANSI converter
-- **Window Manager Tools**: Support for i3, awesome, openbox, and others
-- **Third-Party Tool Integration**: Including scripts from ["Fred's Imagemagick"](http://www.fmwconcepts.com/imagemagick/index.php)
+✅ Includes third-party scripts, such as those from
+[Fred's ImageMagick](http://www.fmwconcepts.com/imagemagick/index.php)
+*(credits maintained in the scripts)* and the `funcoeszz` collection
+(`scripts/zz`). Vendored code is catalogued but never rewritten by
+framework tooling.
 
 ## 🚀 Installation
 
-### Option 1: One-Line Installation
-```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/felipefacundes/shell_utils/refs/heads/main/install.sh)"
-```
-
-### Option 2: Manual Installation
-```bash
+```sh
 git clone https://github.com/felipefacundes/shell_utils ~/.shell_utils
-bash ~/.shell_utils/install.sh
+cd ~/.shell_utils
+./install.sh --shell all        # or bash | zsh | fish
 ```
 
-## 🔄 Dependencies
+The installer is conservative:
 
-The installer automatically detects your shell (fish, zsh, or bash) and installs the necessary dependencies:
-- For bash users: oh-my-bash
-- For zsh users: oh-my-zsh
+- It inserts a **marked block** into your rc file
+  (`# >>> shell_utils >>>` … `# <<< shell_utils <<<`) — it never
+  replaces `.bashrc`/`.zshrc` wholesale, and it backs the rc up first.
+- Fish gets a symlink in `~/.config/fish/conf.d/`.
+- `--dry-run` shows exactly what would change; `--uninstall` removes
+  the block/symlink and keeps your files; `--from-here` installs from
+  the current checkout; `--with-oh-my` additionally installs
+  oh-my-zsh/oh-my-bash (third-party download, opt-in only);
+  `--launch` opens a new shell at the end.
+- It finishes by running `shell-utils doctor` so you see the health
+  of the installation immediately.
 
-## 🤝 Contributing
+Manual alternative — add one line to your rc:
 
-Contributions are welcome! Feel free to submit a Pull Request. For major changes, please open an issue first to discuss what you would like to change.
+```sh
+# bash / zsh
+source ~/.shell_utils/shell_utils.sh
+# fish: symlink or source
+source ~/.shell_utils/shell_utils.fish
+```
 
-## 📜 License
+Set `SHELL_UTILS_HOME` if you keep the framework somewhere else.
 
-This project is licensed under the GPLv3 License - see the [LICENSE](LICENSE) file for details.
+## 🧭 The `shell-utils` CLI
 
-## 👏 Credits
+```sh
+shell-utils list                 # every script, alias and function
+shell-utils search "resize"      # find by name/description
+shell-utils show spritesheet-generator
+shell-utils run spritesheet-generator -- --help
+shell-utils doctor               # installation health checks
+shell-utils lint                 # syntax + ShellCheck (error level)
+shell-utils bench                # loader startup time per shell
+shell-utils completion bash      # completions generated from the catalog
+shell-utils new my-tool          # scaffold a new script (--python/--fish)
+shell-utils test                 # run the test suite
+shell-utils env                  # resolved framework environment
+shell-utils catalog --json       # full catalog dump
+```
 
-- Original creator: [Felipe Facundes](https://github.com/felipefacundes)
-- Special thanks to all contributors and [Fred's Imagemagick](http://www.fmwconcepts.com/imagemagick/index.php) for some included scripts
+Contract (humans and agents alike):
 
----
+| Rule | Meaning |
+|---|---|
+| stdout = result, stderr = diagnostics | `--json` is pure JSON on stdout |
+| No color off-TTY | also honours `NO_COLOR` |
+| Exit `0` ok · `1` problem · `2` usage · `3` refused | destructive/privileged `run` needs `--yes` |
+| Discovery executes nothing | `list`/`search`/`show` only read files (cached) |
+| Risk labels | `destructive`, `privileged`, `network`, `remote-code`, `gui`, `interactive` |
 
-<div align="center">
-  
-**Made with ❤️ by the Shell Utils community**
+Typical agent workflow:
 
-[Report Bug](https://github.com/felipefacundes/shell_utils/issues) · [Request Feature](https://github.com/felipefacundes/shell_utils/issues)
+```sh
+shell-utils search "sprite sheet" --json
+shell-utils show spritesheet-generator --json   # check risks/deps first
+shell-utils run png2godotpng -- --dry-run       # preview
+shell-utils run png2godotpng --yes -- .         # only with user approval
+```
 
-</div>
+The optional `su` shortcut is opt-in (`SHELL_UTILS_SU_ALIAS=1`),
+because `su` is a system command.
+
+## 📁 Directory structure
+
+```bash
+~/.shell_utils/
+├── bin/shell-utils        # the CLI
+├── shell_utils.sh         # bash/zsh loader
+├── shell_utils.fish       # fish loader (conf.d safe: return, never exit)
+├── priority/              # loaded first
+├── variables/             # environment + 2,998-color palette
+├── functions/             # shell functions
+├── aliases/               # 2,634 aliases (bash/zsh + fish twins)
+├── scripts/               # 439 scripts
+│   ├── utils/             # framework utilities (update, config sync…)
+│   ├── faqs/              # tutorials (NOT on PATH, by design)
+│   ├── helps/             # educational help functions
+│   └── Freds_img/         # vendored Fred's ImageMagick scripts
+├── modules_for_scripts/   # shared libraries for scripts
+├── utilities/completions/ # bash/zsh completions
+├── ascii_arts_themes/     # ASCII art themes
+├── tools/gen-loaders.py   # regenerates the per-category loaders
+├── tests/run.sh           # test suite
+└── docs/                  # AI-AGENTS.md, MIGRATION.md
+```
+
+Load order is always `priority → variables → functions → aliases`,
+sorted (`LC_ALL=C`), framework first and then your persistent
+customizations, which override by loading later.
+
+## 🛡️ Persistent user structure
+
+Your customizations live outside the checkout and survive updates:
+
+```bash
+~/.local/share/shell_utils/   # XDG_DATA_HOME respected
+├── priority/  variables/  functions/  aliases/
+└── scripts/   scripts/utils/
+~/.config/shell_utils/        # config (whitelist-parsed, never sourced)
+```
+
+Drop a `function.sh`/`function.fish` in the matching folder and it is
+loaded on the next shell start — deterministically, and a broken file
+is reported by name instead of killing your shell.
+
+## 🎛️ Opt-in extras
+
+Nothing below runs unless you set the variable:
+
+| Variable | Effect |
+|---|---|
+| `SHELL_UTILS_AUTO_UPDATE=1` | update check (interval first, then network; local changes saved as a patch before any reset) |
+| `SHELL_UTILS_ASCII=1` | ASCII-art greeting |
+| `SHELL_UTILS_HISTORY_SECURITY=1` | mask secrets in shell history |
+| `SHELL_UTILS_SMARTCD=1` | smartcd integration (zsh) |
+| `SHELL_UTILS_PROFILE=minimal` | load only priority + variables |
+| `SHELL_UTILS_DEBUG=1` | per-module load report/timing |
+| `SHELL_UTILS_QUIET=1` | silence loader messages |
+| `SHELL_UTILS_SU_ALIAS=1` | `su` shortcut for the CLI |
+| `SHELL_UTILS_HOME=/path` | framework location |
+
+## 🔐 Security notes
+
+- No `curl | sh` at startup or in aliases. Remote scripts go through
+  `scripts/utils/remote-script`: HTTPS only, shows SHA-256, size and
+  the first lines, asks before running, `--sha256` pinning supported.
+- Destructive scripts ask for confirmation and support
+  `--yes`/`--dry-run`/`--help`.
+- Secrets come from the environment (`REMOVEBG_API_KEY`,
+  `GOOGLE_DRIVE_API_KEY`, …), never hardcoded. **If you used older
+  versions, rotate those keys** — they were in the public history.
+- `shell-utils doctor` checks for hardcoded secrets, duplicate
+  aliases, broken alias targets, non-portable loaders, PATH
+  duplication and rc integration.
+
+## 🧪 Development
+
+```sh
+tests/run.sh            # full suite (syntax, CLI contract, isolated-HOME install/load)
+tests/run.sh --quick    # skip ShellCheck
+shell-utils lint        # syntax + ShellCheck error level, whole catalog
+python3 tools/gen-loaders.py --check   # loaders match their generator
+```
+
+CI (GitHub Actions) runs the suite with bash, zsh, fish and
+ShellCheck on every push/PR.
+
+Adding a script:
+
+```sh
+shell-utils new my-tool            # bash: --help, strict mode, stdout/stderr contract
+shell-utils new my-tool --python   # python3 scaffold
+```
+
+House rules: support `--help`; results to stdout, diagnostics to
+stderr; non-zero exit on failure; `--dry-run`/`--yes` if destructive;
+no hardcoded secrets or `/home/<user>` paths; quote expansions;
+`#!/usr/bin/env bash` / `#!/usr/bin/env python3` shebangs.
+
+## 📚 Catalog at a glance
+
+| Category | Entries |
+|---|---:|
+| Aliases (names) | 2,634 |
+| Scripts | 439 |
+| Fred's ImageMagick (vendored) | 373 |
+| Alias files | 96 |
+| Help topics | 78 |
+| Framework utils | 35 |
+| Core | 31 |
+| FAQs/tutorials | 29 |
+| Functions | 34 |
+| Variables | 10 |
+| Completions | 9 |
+| Modules | 7 |
+| Priority | 4 |
+
+Languages: bash 2,345 · fish 1,373 · python 51 · zsh 6 · sh 4.
+Risk-labelled entries: destructive 518 · interactive 356 ·
+privileged 101 · gui 93 · network 76 · remote-code 3.
+Run `shell-utils list` for the live numbers.
+
+## 🔄 Migrating from 1.x
+
+Renamed aliases (`curl_help`, `clear_art`, `reboot_wait`, …), opt-in
+startup extras, the new installer and the color-palette suffixes are
+documented in [docs/MIGRATION.md](docs/MIGRATION.md).
+
+## 📄 License
+
+GPLv3 — see [LICENSE](LICENSE). Credits: Felipe Facundes and the
+authors of the vendored collections, credited in their scripts.

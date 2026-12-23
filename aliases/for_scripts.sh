@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias doc2pdf='~/.shell_utils/scripts/utils/odt2pdf'
 alias docx2pdf='~/.shell_utils/scripts/utils/odt2pdf'
 
@@ -85,9 +86,9 @@ alias iconsystray='icontray'
 alias systrayicon='icontray'
 
 
-alias primo='prime'
-alias number_prime='prime'
-alias numero_primo='prime'
+alias primo='~/.shell_utils/scripts/prime-numbers'
+alias number_prime='~/.shell_utils/scripts/prime-numbers'
+alias numero_primo='~/.shell_utils/scripts/prime-numbers'
 
 alias xrdb_settings='~/.shell_utils/scripts/xresources-settings'
 

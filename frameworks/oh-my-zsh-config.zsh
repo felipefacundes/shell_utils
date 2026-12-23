@@ -30,9 +30,8 @@ zle -N zle-line-init
 zle -N zle-keymap-select
 
 ##### Ignore Case
-set completion-ignore-case On
 # Isso é possível ao usar o sistema de conclusão zsh (iniciado por autoload -Uz compinit && compinit) e é controlado por um zstyle:
-autoload -Uz compinit && compinit
+# oh-my-zsh runs compinit itself; running it here too paid startup twice.
 # Isso diz zshque letras minúsculas corresponderão a letras minúsculas e maiúsculas.
 # (ou seja, letras maiúsculas correspondem apenas a letras maiúsculas.)
 #zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
@@ -46,7 +45,7 @@ zstyle ':completion:*' matcher-list '' 'm:{a-zA-Z}={A-Za-z}'
 # load a random theme each time oh-my-zsh is loaded, in which case,
 # to know which specific one was loaded, run: echo $RANDOM_THEME
 # See https://github.com/ohmyzsh/ohmyzsh/wiki/Themes
-ZSH_THEME="$ZSH_THEME"
+ZSH_THEME="${ZSH_THEME:-spaceship}"
 
 # Set list of themes to pick from when loading at random
 # Setting this variable when ZSH_THEME=random will cause zsh to load
@@ -154,7 +153,11 @@ DISABLE_UPDATE_PROMPT="true"
 # Add wisely, as too many plugins slow down shell startup.
 plugins=(git history archlinux zsh-autosuggestions zsh-syntax-highlighting)
 
-source $ZSH/oh-my-zsh.sh
+if [[ -f "$ZSH/oh-my-zsh.sh" ]]; then
+  source "$ZSH/oh-my-zsh.sh"
+else
+  print -u2 "shell_utils: oh-my-zsh not found at $ZSH (skipping)"
+fi
 ## Plugins section: Enable fish style features
 # Use syntax highlighting
 #source /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh

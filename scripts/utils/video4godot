@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -uo pipefail
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -163,7 +164,8 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         -a|--aq)
-            [[ -z "$2" || "$2" == -* ]] && error_exit "Option $1 requires an argument"
+            # -1 is a documented, valid audio quality: accept negatives.
+            [[ -z "${2:-}" || ! "$2" =~ ^-?[0-9]+$ ]] && error_exit "Option $1 requires a numeric argument"
             AQ="$2"
             shift 2
             ;;
@@ -185,6 +187,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -v|--version)
             show_version
+            ;;
+        --force|-f)
+            FORCE=1
+            shift
             ;;
         *)
             error_exit "Unknown option: $1"
@@ -221,12 +227,29 @@ if ! command -v ffmpeg &>/dev/null; then
     error_exit "ffmpeg is not installed or not in PATH"
 fi
 
-# Execute conversion
+# Codecs must actually exist in this ffmpeg build.
+for codec in libtheora libvorbis; do
+    ffmpeg -hide_banner -encoders 2>/dev/null | grep -q " $codec " || \
+        error_exit "ffmpeg was built without $codec"
+done
+
+# Never produce output.ogv.ogv, never prompt mid-conversion.
+OUTPUT="${OUTPUT%.ogv}"
+overwrite="-n"
+[[ "${FORCE:-0}" == 1 ]] && overwrite="-y"
+if [[ -e "${OUTPUT}.ogv" && "$overwrite" == "-n" ]]; then
+    error_exit "${OUTPUT}.ogv already exists (use --force to overwrite)"
+fi
+
 echo "Converting: $INPUT -> ${OUTPUT}.ogv"
 echo "Settings: vq=$VQ, aq=$AQ, gv=$GV, rate=$RATE"
 
-if ffmpeg -i "$INPUT" -c:v libtheora -q:v "$VQ" -r "$RATE" -c:a libvorbis -q:a "$AQ" -g:v "$GV" "${OUTPUT}.ogv"; then
-    echo -e "\nConversion completed successfully: ${OUTPUT}.ogv"
+ffmpeg "$overwrite" -i "$INPUT" -c:v libtheora -q:v "$VQ" -r "$RATE" \
+    -c:a libvorbis -q:a "$AQ" -g:v "$GV" "${OUTPUT}.ogv"
+status=$?
+if [[ $status -eq 0 ]]; then
+    printf '\nConversion completed successfully: %s.ogv\n' "$OUTPUT"
 else
-    error_exit "Conversion failed"
+    printf 'Error: conversion failed (ffmpeg exit %d)\n' "$status" >&2
+    exit "$status"
 fi

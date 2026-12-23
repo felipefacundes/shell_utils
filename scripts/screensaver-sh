@@ -2,9 +2,6 @@
 # CREDITS: kolbasky
 # Font: https://raw.githubusercontent.com/kolbasky/bash-screensaver/refs/heads/main/screensaver.sh
 
-shopt -s extglob 2> /dev/null 
-setopt extended_glob 2> /dev/null 
-setopt KSH_ARRAYS 2> /dev/null
 programname=$0
 
 usage() {
@@ -23,37 +20,46 @@ usage() {
 }
 
 # to support --parameter=value and --parameter value syntax.
-set -- ${@//=/ }
+# Split --parameter=value into two words, preserving quoting.
+_args=()
+for _a in "$@"; do
+    case $_a in
+        --*=*) _args+=("${_a%%=*}" "${_a#*=}") ;;
+        *) _args+=("$_a") ;;
+    esac
+done
+set -- "${_args[@]}"
+unset _args _a
 # parse input arguments
 while [ $# -gt 0 ]; do
     case "${1}" in
-        *(-)-help|*(-)-h)
+        --help|-help|--h|-h)
             usage
             exit 0
 	    ;;
-        *(-)-text|*(-)-t)
+        --text|-text|--t|-t)
             text="${2:-empty}"
             shift || true
 	    ;;
-        *(-)-date|*(-)-d)
+        --date|-date|--d|-d)
             date=1
 	    ;;
-        *(-)-speed|*(-)-s)
+        --speed|-speed|--s|-s)
             fps="${2}"
             shift
       ;;
-        *(-)-fps-counter|*(-)-F)
+        --fps-counter|-fps-counter|--F|-F)
             fps_counter=1
       ;;
-        *(-)-logo|*(-)-l)
+        --logo|-logo|--l|-l)
             logo="${2}"
             shift
       ;;
-        *(-)-file|*(-)-f)
+        --file|-file|--f|-f)
             file="${2}"
             shift
       ;;
-        *(-)-clear-mode|*(-)-c)
+        --clear-mode|-clear-mode|--c|-c)
             clear_mode=${2}
             shift
       ;;   

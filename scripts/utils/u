@@ -98,7 +98,7 @@ SCRIPT_NAME="${0##*/}"
 # Internationalization - Bilingual Support
 # ---------------------------------------------------------------------------
 declare -A MESSAGES
-if [[ "${LANG,,}" =~ pt_ ]]; then
+if [[ "${LANG:-}" =~ ^[Pp][Tt]_ ]]; then
     MESSAGES=(
         [detecting]="Detectando o sistema operacional..."
         [detected]="Sistema detectado"
@@ -166,6 +166,8 @@ ${COLOR_YELLOW}Options:${COLOR_NC}
   -h, --help      ${MESSAGES[help_opt_h]}
   -d, --doc       ${MESSAGES[help_opt_d]}
   -v, --version   ${MESSAGES[help_opt_v]}
+  --yes           Skip the confirmation prompt
+  --dry-run       Show the command, execute nothing
 
 ${COLOR_YELLOW}Examples:${COLOR_NC}
   ${SCRIPT_NAME}
@@ -209,7 +211,21 @@ detect_and_update() {
     # ----- Linux: /etc/os-release preferred, fallback to command checks -----
     if [[ ${#update_cmd[@]} -eq 0 && -f /etc/os-release ]]; then
         # shellcheck disable=SC1091
-        . /etc/os-release
+        # Parse, never source: os-release is data.
+        ID="$(sed -n 's/^ID=//p' /etc/os-release | head -n 1 | tr -d '"')"
+        ID_LIKE="$(sed -n 's/^ID_LIKE=//p' /etc/os-release | head -n 1 | tr -d '"')"
+        case "${ID,,}" in
+            arch|manjaro|endeavouros|garuda|debian|ubuntu|linuxmint|pop|\
+            raspbian|kali|fedora|rhel|centos|rocky|almalinux|opensuse*|\
+            sles|suse|alpine) ;;
+            *)
+                case " $ID_LIKE " in
+                    *" arch "*) ID="arch" ;;
+                    *" debian "*) ID="debian" ;;
+                    *" fedora "*) ID="fedora" ;;
+                esac
+                ;;
+        esac
         os_name="${NAME:-${ID:-Linux}}"
 
         case "${ID,,}" in
@@ -302,10 +318,16 @@ detect_and_update() {
         info "${MESSAGES[command]}: ${update_cmd[*]}"
     fi
 
-    echo ""
-    warn "${MESSAGES[confirm]}"
-    read -r -p "> " _ || exit 1
-    echo ""
+    if [[ "${DRY_RUN:-0}" == 1 ]]; then
+        info "dry-run: nothing executed"
+        return 0
+    fi
+    if [[ "${ASSUME_YES:-0}" != 1 ]]; then
+        echo ""
+        warn "${MESSAGES[confirm]}"
+        read -r -p "> " _ || exit 1
+        echo ""
+    fi
 
     info "${MESSAGES[starting]}"
     if ! "${update_cmd[@]}"; then
@@ -322,13 +344,19 @@ detect_and_update() {
 # ---------------------------------------------------------------------------
 # Argument parsing
 # ---------------------------------------------------------------------------
-case "${1:-}" in
-    -h|--help)    show_help ;;
-    -d|--doc)     show_doc ;;
-    -v|--version) show_version ;;
-    "")           detect_and_update ;;
-    *)
-        error "Unknown option: $1"
-        show_help
-        ;;
-esac
+ASSUME_YES=0
+DRY_RUN=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)    show_help ;;
+        -d|--doc)     show_doc ;;
+        -v|--version) show_version ;;
+        --yes|-y)     ASSUME_YES=1; shift ;;
+        --dry-run)    DRY_RUN=1; shift ;;
+        *)
+            error "Unknown option: $1"
+            exit 2
+            ;;
+    esac
+done
+detect_and_update

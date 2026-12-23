@@ -1,10 +1,10 @@
+# shellcheck shell=bash
 alias markdown_terminal_reader='helps markdown_terminal_reader'
 alias abnt_tcc='helps abnt_tcc'
 alias sed_man='helps sed_man'
 alias sed_info='helps sed_info'
 alias sed_help='helps sed_help'
 
-alias sed_help='helps sed_help'
 
 alias rclone_help='helps rclone_help'
 

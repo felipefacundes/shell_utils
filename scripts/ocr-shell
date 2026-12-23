@@ -12,9 +12,10 @@ trap 'kill $(jobs -p)' SIGTERM #SIGHUP #SIGINT #SIGQUIT #SIGABRT #SIGKILL #SIGAL
 
 lang="${lang:-eng}"
 format="${format:-txt}"
-allfiletypes='*.[jJpP][nNpP][gG]'
-ext="$(eval echo "$allfiletypes")"
-textcleaner=~/.shell_utils/scripts/Freds_img/textcleaner
+# Image files in the current directory, as an array (no eval).
+shopt -s nullglob
+ext=( *.[jJpP][nNpP][gG] )
+textcleaner="${SHELL_UTILS_HOME:-$HOME/.shell_utils}/scripts/Freds_img/textcleaner"
 
 doc() {
     less -FX "$0" | head -n7 | tail -n1
@@ -109,7 +110,7 @@ EOF
 
 massive_ocr()
 {
-for i in "$ext"
+for i in "${ext[@]}"
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     tesseract "$i" "${name}" -l "$lang" "$format"
@@ -118,7 +119,7 @@ done
 
 massive_ocr_optimized_tiff_bw()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -enhance -enhance -enhance \
@@ -134,7 +135,7 @@ done
 
 massive_ocr_optimized_tiff_bw2()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -enhance -enhance -enhance \
@@ -153,7 +154,7 @@ done
 massive_ocr_optimized_tiff_bw3()
 {
 #pdftoppm *.pdf -gray out
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -enhance -enhance -enhance \
@@ -176,7 +177,7 @@ done
 
 massive_ocr_optimized_scale_150()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -enhance -enhance -enhance \
@@ -192,7 +193,7 @@ done
 
 massive_ocr_optimized_scale_200()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -enhance -enhance -enhance \
@@ -208,7 +209,7 @@ done
 
 massive_ocr_optimized_tiff_gray()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -enhance -enhance -enhance \
@@ -224,7 +225,7 @@ done
 
 massive_ocr_optimized_tiff_gray2()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -grayscale Rec709Luminance \
@@ -236,7 +237,7 @@ done
 
 massive_ocr_optimized_alpha_bw()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -fill '#000000000001' -opaque white \
@@ -249,7 +250,7 @@ done
 
 massive_ocr_optimized_bw()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -fill '#0008' -opaque white \
@@ -262,7 +263,7 @@ done
 
 massive_ocr_optimized_bw2()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -channel rgba -alpha set \
@@ -277,7 +278,7 @@ done
 
 massive_ocr_optimized_colors()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -fuzz 0% -fill "#30ff00" \
@@ -294,7 +295,7 @@ done
 
 massive_ocr_optimized_enhance()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -enhance -enhance -enhance \
@@ -307,7 +308,7 @@ done
 
 massive_ocr_optimized_gray()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -colorspace Gray "${name}"_Gray.png
@@ -318,7 +319,7 @@ done
 
 massive_ocr_optimized_gray2()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -density 300x300 -quality 100% "${name}".pgm
@@ -329,7 +330,7 @@ done
 
 massive_ocr_optimized_gray_RGB()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -channel R -separate "${name}"_R.png
@@ -346,7 +347,7 @@ done
 
 massive_ocr_optimized_gray_RGB2()
 {
-for i in "$ext";
+for i in "${ext[@]}";
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" \
@@ -361,7 +362,7 @@ done
 massive_ocr_textcleaner()
 {
 # Script Font: https://www.fmwconcepts.com/imagemagick/downloadcounter.php?scriptname=textcleaner&dirname=textcleaner
-for i in "$ext"
+for i in "${ext[@]}"
     do name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     eval "$textcleaner" -g -f 20 -o 10 -e normalize -i 1 "${i}" "${name}"_textcleaner.png
@@ -372,7 +373,7 @@ done
 
 super_massive_ocr() 
 {
-for i in "$ext"; do
+for i in "${ext[@]}"; do
     name=$(echo "${i}" | cut -d'.' -f1)
     echo "${name}"
     convert "${i}" -enhance -channel RGB -separate -evaluate-sequence mean "${name}"_gray.png
@@ -384,7 +385,7 @@ done
 check_images() {
     found_image=false
 
-    for file in "$ext"; do
+    for file in "${ext[@]}"; do
         type=$(file -b "$file" | cut -d' ' -f1)
         if [ "$type" == "JPEG" ] || [ "$type" == "PNG" ] || [ "$type" == "JPEG2000" ]; then
             found_image=true

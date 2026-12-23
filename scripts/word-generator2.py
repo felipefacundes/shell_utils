@@ -1,4 +1,4 @@
-#!/bin/python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -70,7 +70,7 @@ def fetch_words(count):
     """
     try:
         # Using Random Word API
-        response = requests.get(f'https://random-word-api.herokuapp.com/word?number={count * 2}')
+        response = requests.get(f'https://random-word-api.herokuapp.com/word?number={count * 2}', timeout=30)
         response.raise_for_status()
         words = response.json()
         
@@ -79,7 +79,7 @@ def fetch_words(count):
         
         # If not enough unique words, fetch more
         while len(unique_words) < count:
-            more_response = requests.get(f'https://random-word-api.herokuapp.com/word?number={count - len(unique_words)}')
+            more_response = requests.get(f'https://random-word-api.herokuapp.com/word?number={count - len(unique_words)}', timeout=30)
             more_response.raise_for_status()
             more_words = more_response.json()
             unique_words.extend(word for word in more_words if word not in unique_words)

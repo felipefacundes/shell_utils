@@ -1,7 +1,6 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 # Credits and Source: https://github.com/darktrojan/openwith | https://addons.mozilla.org/en-US/firefox/addon/open-with/
 
-from __future__ import print_function
 
 import os
 import sys
@@ -145,7 +144,7 @@ def listen():
 			if k.startswith('MOZ_'):
 				try:
 					os.unsetenv(k)
-				except:
+				except Exception:
 					os.environ[k] = ''
 
 		devnull = open(os.devnull, 'w')

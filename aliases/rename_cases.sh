@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias rename_to_titlecase='~/.shell_utils/scripts/rename-cases -t'
 alias titlecase_rename='rename_to_titlecase'
 alias rename_all_to_titlecase='~/.shell_utils/scripts/rename-cases -a2t'

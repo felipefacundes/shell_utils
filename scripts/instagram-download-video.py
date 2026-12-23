@@ -1,4 +1,4 @@
-#!/bin/env python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -60,7 +60,7 @@ def download_video(link):
         timestamp = str(time.time())
         filename = directory + '/' + timestamp + '.mp4'
         
-        response = requests.get(post.video_url, stream=True)
+        response = requests.get(post.video_url, stream=True, timeout=30)
         total_size_in_bytes= int(response.headers.get('content-length', 0))
         progress_bar = tqdm(total=total_size_in_bytes, unit='iB', unit_scale=True)
         

@@ -1,6 +1,3 @@
-# Getting the current shell name
-set shell (ps -p $fish_pid | tail -1 | awk '{print $4}')
-
-# Setting variables
-set shell_current $shell
-set shell_default $SHELL
+# shell.fish — who is running us, without forking ps/awk at startup.
+set -gx shell_current fish
+set -gx shell_default $SHELL

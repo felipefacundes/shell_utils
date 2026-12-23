@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -33,7 +33,9 @@ from PyQt6.QtCore import QLocale, Qt, QDate, QTranslator
 import holidays
 import locale
 
-country = locale.getlocale()[0].split("_")[1].upper()
+# Locale C/POSIX has no country: fall back to BR instead of crashing.
+_locale_name = locale.getlocale()[0] or ""
+country = _locale_name.split("_")[1].upper() if "_" in _locale_name else "BR"
 
 class CalendarApp(QMainWindow):
     def __init__(self):

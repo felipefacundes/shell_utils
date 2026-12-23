@@ -1,4 +1,4 @@
-#!/bin/env python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -31,7 +31,6 @@ Installation of Dependencies:
   pip install pystray Pillow
 """
 
-import time
 import pystray
 from PIL import Image
 import argparse
@@ -51,7 +50,7 @@ def main(icon_path, title, message, notification_label):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Displays a system tray icon with notification.")
-    parser.add_argument("-i", "--icon", help="Icon image path")
+    parser.add_argument("-i", "--icon", required=True, help="Icon image path")
     parser.add_argument("-t", "--title", help="Notification title")
     parser.add_argument("-m", "--message", help="Notification message")
     parser.add_argument("-n", "--notification_label", help="Label to show notification")

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias typescript='~/.shell_utils/scripts/typing'
 alias typescripting='typescript'
 alias digitar='typescript'

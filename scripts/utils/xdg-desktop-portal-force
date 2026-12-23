@@ -1,53 +1,53 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
+# xdg-desktop-portal-force — make xdg-desktop-portal start, then report.
+# Usage: xdg-desktop-portal-force [--follow]
+# Backs up any existing override before replacing it, and only tails
+# the journal with --follow (the old version blocked forever).
+# License: GPLv3 · Credits: Felipe Facundes
+set -uo pipefail
+follow=0
+case "${1:-}" in
+    --follow|-f) follow=1 ;;
+    -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    "") ;;
+    *) echo "xdg-desktop-portal-force: unknown option: $1" >&2; exit 2 ;;
+esac
+override_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/xdg-desktop-portal.service.d"
+override_file="$override_dir/override.conf"
 
-# Check if the portal is already running
-if ! systemctl --user is-active --quiet xdg-desktop-portal; then
-    echo "Portal is not active. Configuring..."
-    
-    # Create the override directory (if it doesn't exist)
-    mkdir -p ~/.config/systemd/user/xdg-desktop-portal.service.d
-    
-    if [ ! -f ~/.config/systemd/user/xdg-desktop-portal.service.d/override.conf ]; then
-        cat > ~/.config/systemd/user/xdg-desktop-portal.service.d/override.conf << EOF
-[Unit]
-After=graphical-session.target
-Requires=graphical-session.target
-EOF
+write_override() {
+    mkdir -p "$override_dir"
+    if [[ -f "$override_file" ]]; then
+        cp -a "$override_file" "$override_file.bak-$(date +%Y%m%d%H%M%S)"
     fi
-    
-    # Reload and try to start
+    printf '[Unit]\nAfter=%s\n' "$1" > "$override_file"
+}
+
+if ! systemctl --user is-active --quiet xdg-desktop-portal; then
+    echo 'Portal is not active. Configuring...'
+    [[ -f "$override_file" ]] || write_override graphical-session.target
     systemctl --user daemon-reload
-    
     if ! systemctl --user start xdg-desktop-portal; then
-        echo "ERROR: Failed to start xdg-desktop-portal" >&2
-        
-        # More aggressive fallback only if necessary
-        cat > ~/.config/systemd/user/xdg-desktop-portal.service.d/override.conf << EOF
-[Unit]
-After=default.target
-Requires=default.target
-EOF
+        echo 'Retrying with default.target override...' >&2
+        write_override default.target
         systemctl --user daemon-reload
         systemctl --user restart xdg-desktop-portal || {
-            echo "CRITICAL ERROR: Portal failed to start" >&2
+            echo 'CRITICAL: portal failed to start' >&2
             exit 1
         }
     fi
 fi
 
-# Import environment variables for X11
-if [[ ${XDG_SESSION_TYPE,,} == x11 ]]; then
-    systemctl --user import-environment DISPLAY XAUTHORITY 2>/dev/null
-    dbus-update-activation-environment --systemd DISPLAY XAUTHORITY 2>/dev/null
+if [[ "${XDG_SESSION_TYPE:-}" == "x11" ]]; then
+    systemctl --user import-environment DISPLAY XAUTHORITY 2>/dev/null || true
+    dbus-update-activation-environment --systemd DISPLAY XAUTHORITY 2>/dev/null || true
 fi
 
-# Show status
-echo "=== Portals Status ==="
-systemctl --user status xdg-desktop-portal --no-pager -l
-systemctl --user status xdg-desktop-portal-gtk --no-pager -l
+echo '=== Portal status ==='
+systemctl --user status xdg-desktop-portal --no-pager -l || true
+systemctl --user status xdg-desktop-portal-gtk --no-pager -l 2>/dev/null || true
 
-# Monitor logs
-echo -e "\n=== Monitoring logs (Ctrl+C to exit) ==="
-journalctl --user -u xdg-desktop-portal -f
+if [[ "$follow" == 1 ]]; then
+    echo '=== Monitoring logs (Ctrl+C to exit) ==='
+    exec journalctl --user -u xdg-desktop-portal -f
+fi

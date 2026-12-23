@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # OCR tesseract
 # aliases of script ~/.shell_utils/scripts/ocr-shell
 alias massive_ocr='~/.shell_utils/scripts/ocr-shell -mode1'

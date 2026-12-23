@@ -3,7 +3,7 @@
 [![pt-BR](https://img.shields.io/badge/lang-pt--BR-green.svg)](./README_pt.md) [![es](https://img.shields.io/badge/lang-es-yellow.svg)](./README_es.md) [![en](https://img.shields.io/badge/lang-en-red.svg)](./README.md)
 
 <div align="center">
-  
+
 ![Shell Utils Logo](./icons/logo.png)
 
 *Uma Coleção Dinâmica de Scripts Shell com Propósito Educacional*
@@ -15,127 +15,250 @@
 
 </div>
 
-## 🌟 Visão Geral
+## 🌟 Visão geral
 
-O Shell Utils é um framework educacional projetado para tornar a programação shell acessível e poderosa. É o resultado de um trabalho exaustivo de muitos anos, agora disponível no GitHub. Com mais de 400 scripts documentados, atende tanto iniciantes quanto usuários avançados. Seu grande diferencial é a capacidade de interagir com os principais shells: **Bash, Zsh e Fish**.
+O Shell Utils é um framework para **Bash, Zsh e Fish** construído ao
+longo de muitos anos: **439 scripts**, **2.634 aliases**, funções,
+variáveis de ambiente, completions, tutoriais e temas em arte ASCII —
+**3.779 entradas catalogadas** no total. A versão 2.0 reconstrói o
+núcleo para a coleção inteira ser segura de carregar a cada abertura
+de terminal e fácil de operar por scripts e **agentes de IA**
+(Muse, GPT, Claude, …), além de manualmente.
 
-Este repositório tem como objetivo estender o shell e conter funções úteis e legíveis que ajudam os desenvolvedores a manter seus scripts de forma mais fácil e organizada.
+Regras de projeto do núcleo 2.0:
 
-✅ Inclui scripts de terceiros, como os do [Fred's Imagemagick](http://www.fmwconcepts.com/imagemagick/index.php) *(créditos mantidos nos scripts)*.
+- **A inicialização não tem efeitos colaterais.** Carregar o
+  framework não faz rede, não clona, não reescreve rc, não mexe no
+  histórico e não imprime arte ASCII. Todo extra é opt-in (veja
+  [Extras opt-in](#-extras-opt-in)).
+- **Comandos do sistema nunca são sequestrados.** `curl`, `ssh`,
+  `dd`, `clear`, `reboot`, … sempre significam a ferramenta do
+  sistema. As variantes do framework têm nomes próprios
+  (`curl_help`, `clear_art`, `reboot_wait`, …). Veja
+  [docs/MIGRATION.md](docs/MIGRATION.md).
+- **Carga determinística.** Os módulos carregam em ordem ordenada,
+  um módulo quebrado é reportado pelo nome e pulado, e o seu shell
+  sobrevive.
+- **PATH só cresce no fim e é idempotente.** Binários do sistema
+  vencem colisões de nome; recarregar nunca aumenta o PATH.
+  `scripts/faqs` deliberadamente *não* está no PATH — contém
+  arquivos chamados `find`, `curl`, `dd`, `ssh` que sombreariam
+  comandos do sistema.
+- **Configuração é dado, não código.** Arquivos de config do usuário
+  são lidos por whitelist, nunca com `source`.
+- **Um CLI para tudo:** `shell-utils`, com saída `--json`, códigos de
+  saída honestos e rótulos de risco. Veja
+  [docs/AI-AGENTS.md](docs/AI-AGENTS.md).
 
-### ✨ Características Principais
-
-- Reconhecimento dinâmico de scripts, funções, variáveis e aliases
-- Documentação abrangente e menus de ajuda
-- Compatibilidade entre shells (fish, zsh, bash)
-- Rica coleção de scripts utilitários
-- Recursos educacionais e tutoriais
-- **Estrutura de pastas persistente** para customizações do usuário que não são afetadas pelas atualizações do framework
-
-📌 O script `help_shell` lista funções como `docker_help` (para auxiliar no uso do docker), fornecendo tutoriais rápidos sobre comandos do Linux. Para criar uma função simples, basta criar um arquivo `função.sh` e armazená-lo em `~/.local/share/shell_utils/scripts/helps/`. O script `help_shell` será capaz de lê-los e mostrar uma lista completa de funções pedagógicas e muito mais.
-
-## 📁 Estrutura de Diretórios
-
-```bash
-~/.shell_utils/
-├── scripts/     # Scripts principais
-│   ├── faqs/    # Scripts de tutorial e guias
-│   └── helps/   # Funções auxiliares educacionais
-├── functions/   # Funções personalizadas
-├── variables/   # Variáveis de ambiente
-└── aliases/     # Aliases do shell
-```
-
-## 🛡️ Estrutura Persistente para Usuários
-
-Para garantir que suas customizações sejam preservadas durante as atualizações automáticas do framework, utilize a estrutura de diretórios persistente:
-
-```bash
-~/.local/share/shell_utils/
-├── functions/   # Suas funções personalizadas (seguras contra atualizações)
-├── variables/   # Suas variáveis de ambiente personalizadas
-├── aliases/     # Seus aliases personalizados
-├── priority/    # Scripts com prioridade de carregamento
-└── scripts/
-    ├── utils/   # Seus scripts utilitários
-    └── helps/
-        └── markdowns/  # Sua documentação personalizada
-```
-
-### 🔄 Como Funciona:
-- **`~/.shell_utils/`** - Framework principal (atualizável via Git)
-- **`~/.local/share/shell_utils/`** - Suas customizações (persistentes e seguras)
-- **Ordem de Carregamento**: Primeiro o framework, depois suas customizações
-- **Atualizações Automáticas**: Seus arquivos em `~/.local/share/shell_utils/` nunca são sobrescritos
-
-### 💡 Para Adicionar Suas Customizações:
-```bash
-# Suas funções personalizadas
-vim ~/.local/share/shell_utils/functions/minha_funcao.sh
-
-# Seus aliases personalizados  
-vim ~/.local/share/shell_utils/aliases/meus_aliases.sh
-
-# Suas variáveis de ambiente
-vim ~/.local/share/shell_utils/variaveis/minhas_variaveis.sh
-```
-
-## 🔧 Recursos e Ferramentas
-
-- **Alarme**: Alarme multilíngue, com capacidade de executar comandos externos, função soneca e muito mais.
-- **Leitor de Markdown**: Um leitor aprimorado de marcação combinando formatação limpa com destaque de sintaxe opcional.
-- **Calendário**: Calendário completo com suporte a feriados
-- **Ferramentas de Video**: Gravador de tela e gerenciadores de videos
-- **Ferramentas de Áudio**: Gerar frequências de áudio e gerenciares de som
-- **Ferramentas de Processamento de Imagem**: Converter, redimensionar e manipular imagens
-- **Gerenciamento de Temas**:
-  - Temas do GRUB
-  - Temas do Terminal
-  - Coleções de arte ASCII
-- **Utilitários de Cores**:
-  - Paleta de cores ANSI
-  - Conversor de Hex para ANSI
-- **Ferramentas para Gerenciadores de Janelas**: Suporte para i3, awesome, openbox e outros
-- **Integração com Ferramentas de Terceiros**: Incluindo scripts do ["Fred's Imagemagick"](http://www.fmwconcepts.com/imagemagick/index.php)
+✅ Inclui scripts de terceiros, como os do
+[Fred's ImageMagick](http://www.fmwconcepts.com/imagemagick/index.php)
+*(créditos mantidos nos scripts)* e a coleção `funcoeszz`
+(`scripts/zz`). Código vendorizado é catalogado, mas nunca reescrito
+pelas ferramentas do framework.
 
 ## 🚀 Instalação
 
-### Opção 1: Instalação em Uma Linha
-```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/felipefacundes/shell_utils/refs/heads/main/install.sh)"
-```
-
-### Opção 2: Instalação Manual
-```bash
+```sh
 git clone https://github.com/felipefacundes/shell_utils ~/.shell_utils
-bash ~/.shell_utils/install.sh
+cd ~/.shell_utils
+./install.sh --shell all        # ou bash | zsh | fish
 ```
 
-## 🔄 Dependências
+O instalador é conservador:
 
-O instalador detecta automaticamente seu shell (fish, zsh ou bash) e instala as dependências necessárias:
-- Para usuários bash: oh-my-bash
-- Para usuários zsh: oh-my-zsh
+- Insere um **bloco marcador** no seu rc
+  (`# >>> shell_utils >>>` … `# <<< shell_utils <<<`) — nunca
+  substitui `.bashrc`/`.zshrc` inteiro, e faz backup antes.
+- Fish recebe um symlink em `~/.config/fish/conf.d/`.
+- `--dry-run` mostra exatamente o que mudaria; `--uninstall` remove
+  o bloco/symlink e mantém seus arquivos; `--from-here` instala a
+  partir do checkout atual; `--with-oh-my` instala também
+  oh-my-zsh/oh-my-bash (download de terceiros, só opt-in);
+  `--launch` abre um shell novo no final.
+- Termina rodando `shell-utils doctor` para você ver a saúde da
+  instalação na hora.
 
-## 🤝 Contribuindo
+Alternativa manual — uma linha no rc:
 
-Contribuições são bem-vindas! Sinta-se à vontade para enviar um Pull Request. Para mudanças importantes, por favor, abra uma issue primeiro para discutir o que você gostaria de mudar.
+```sh
+# bash / zsh
+source ~/.shell_utils/shell_utils.sh
+# fish: symlink ou source
+source ~/.shell_utils/shell_utils.fish
+```
 
-## 📜 Licença
+Defina `SHELL_UTILS_HOME` se guardar o framework em outro lugar.
 
-Este projeto está licenciado sob a Licença GPLv3 - consulte o arquivo [LICENSE](LICENSE) para obter detalhes.
+## 🧭 O CLI `shell-utils`
 
-## 👏 Créditos
+```sh
+shell-utils list                 # todos os scripts, aliases e funções
+shell-utils search "resize"      # busca por nome/descrição
+shell-utils show spritesheet-generator
+shell-utils run spritesheet-generator -- --help
+shell-utils doctor               # checagens de saúde da instalação
+shell-utils lint                 # sintaxe + ShellCheck (nível error)
+shell-utils bench                # tempo de carga por shell
+shell-utils completion bash      # completions geradas do catálogo
+shell-utils new meu-tool         # scaffold de script novo (--python/--fish)
+shell-utils test                 # roda a suíte de testes
+shell-utils env                  # ambiente resolvido do framework
+shell-utils catalog --json       # catálogo completo
+```
 
-- Criador original: [Felipe Facundes](https://github.com/felipefacundes)
-- Agradecimentos especiais a todos os contribuidores e ao [Fred's Imagemagick](http://www.fmwconcepts.com/imagemagick/index.php) por alguns scripts incluídos
+Contrato (para humanos e agentes):
 
----
+| Regra | Significado |
+|---|---|
+| stdout = resultado, stderr = diagnóstico | `--json` é JSON puro no stdout |
+| Sem cor fora de TTY | também respeita `NO_COLOR` |
+| Saída `0` ok · `1` problema · `2` uso · `3` recusado | `run` destrutivo/privilegiado exige `--yes` |
+| Descoberta não executa nada | `list`/`search`/`show` só leem arquivos (com cache) |
+| Rótulos de risco | `destructive`, `privileged`, `network`, `remote-code`, `gui`, `interactive` |
 
-<div align="center">
-  
-**Feito com ❤️ pela comunidade Shell Utils**
+Fluxo típico de um agente:
 
-[Reportar Bug](https://github.com/felipefacundes/shell_utils/issues) · [Solicitar Recurso](https://github.com/felipefacundes/shell_utils/issues)
+```sh
+shell-utils search "sprite sheet" --json
+shell-utils show spritesheet-generator --json   # riscos/deps primeiro
+shell-utils run png2godotpng -- --dry-run       # prévia
+shell-utils run png2godotpng --yes -- .         # só com aprovação do usuário
+```
 
-</div>
+O atalho opcional `su` é opt-in (`SHELL_UTILS_SU_ALIAS=1`), porque
+`su` é comando do sistema.
+
+## 📁 Estrutura de diretórios
+
+```bash
+~/.shell_utils/
+├── bin/shell-utils        # o CLI
+├── shell_utils.sh         # loader bash/zsh
+├── shell_utils.fish       # loader fish (seguro em conf.d: return, nunca exit)
+├── priority/              # carrega primeiro
+├── variables/             # ambiente + paleta de 2.998 cores
+├── functions/             # funções de shell
+├── aliases/               # 2.634 aliases (bash/zsh + gêmeos fish)
+├── scripts/               # 439 scripts
+│   ├── utils/             # utilitários do framework (update, config sync…)
+│   ├── faqs/              # tutoriais (FORA do PATH, de propósito)
+│   ├── helps/             # funções educativas de ajuda
+│   └── Freds_img/         # scripts vendorizados do Fred's ImageMagick
+├── modules_for_scripts/   # bibliotecas compartilhadas dos scripts
+├── utilities/completions/ # completions bash/zsh
+├── ascii_arts_themes/     # temas de arte ASCII
+├── tools/gen-loaders.py   # regenera os loaders por categoria
+├── tests/run.sh           # suíte de testes
+└── docs/                  # AI-AGENTS.md, MIGRATION.md
+```
+
+A ordem de carga é sempre `priority → variables → functions →
+aliases`, ordenada (`LC_ALL=C`), framework primeiro e depois suas
+customizações persistentes, que sobrescrevem por carregarem depois.
+
+## 🛡️ Estrutura persistente do usuário
+
+Suas customizações vivem fora do checkout e sobrevivem a updates:
+
+```bash
+~/.local/share/shell_utils/   # respeita XDG_DATA_HOME
+├── priority/  variables/  functions/  aliases/
+└── scripts/   scripts/utils/
+~/.config/shell_utils/        # config (whitelist, nunca source)
+```
+
+Coloque um `function.sh`/`function.fish` na pasta correspondente e
+ele carrega na próxima abertura do shell — deterministicamente, e um
+arquivo quebrado é reportado pelo nome em vez de matar seu shell.
+
+## 🎛️ Extras opt-in
+
+Nada abaixo roda sem você definir a variável:
+
+| Variável | Efeito |
+|---|---|
+| `SHELL_UTILS_AUTO_UPDATE=1` | checagem de update (intervalo antes da rede; alterações locais salvas como patch antes de qualquer reset) |
+| `SHELL_UTILS_ASCII=1` | saudação em arte ASCII |
+| `SHELL_UTILS_HISTORY_SECURITY=1` | mascara segredos no histórico |
+| `SHELL_UTILS_SMARTCD=1` | integração smartcd (zsh) |
+| `SHELL_UTILS_PROFILE=minimal` | carrega só priority + variables |
+| `SHELL_UTILS_DEBUG=1` | relatório/tempo por módulo |
+| `SHELL_UTILS_QUIET=1` | silencia mensagens do loader |
+| `SHELL_UTILS_SU_ALIAS=1` | atalho `su` para o CLI |
+| `SHELL_UTILS_HOME=/caminho` | localização do framework |
+
+## 🔐 Notas de segurança
+
+- Nada de `curl | sh` na inicialização ou em aliases. Scripts
+  remotos passam por `scripts/utils/remote-script`: só HTTPS, mostra
+  SHA-256, tamanho e as primeiras linhas, pede confirmação e aceita
+  pinagem com `--sha256`.
+- Scripts destrutivos pedem confirmação e suportam
+  `--yes`/`--dry-run`/`--help`.
+- Segredos vêm do ambiente (`REMOVEBG_API_KEY`,
+  `GOOGLE_DRIVE_API_KEY`, …), nunca hardcoded. **Se você usou
+  versões antigas, rotacione essas chaves** — elas estavam no
+  histórico público.
+- `shell-utils doctor` checa segredos hardcoded, aliases duplicados,
+  alvos quebrados, loaders não portáteis, duplicação de PATH e
+  integração com o rc.
+
+## 🧪 Desenvolvimento
+
+```sh
+tests/run.sh            # suíte completa (sintaxe, contrato do CLI, install/load em HOME isolado)
+tests/run.sh --quick    # pula o ShellCheck
+shell-utils lint        # sintaxe + ShellCheck error, catálogo inteiro
+python3 tools/gen-loaders.py --check   # loaders batem com o gerador
+```
+
+O CI (GitHub Actions) roda a suíte com bash, zsh, fish e ShellCheck
+a cada push/PR.
+
+Adicionando um script:
+
+```sh
+shell-utils new meu-tool           # bash: --help, modo estrito, contrato stdout/stderr
+shell-utils new meu-tool --python  # scaffold python3
+```
+
+Regras da casa: suporte `--help`; resultado no stdout, diagnóstico
+no stderr; saída não-zero em falha; `--dry-run`/`--yes` se
+destrutivo; nada de segredo hardcoded nem caminho `/home/<usuário>`;
+expansões entre aspas; shebangs `#!/usr/bin/env bash` /
+`#!/usr/bin/env python3`.
+
+## 📚 Catálogo em resumo
+
+| Categoria | Entradas |
+|---|---:|
+| Aliases (nomes) | 2.634 |
+| Scripts | 439 |
+| Fred's ImageMagick (vendorizado) | 373 |
+| Arquivos de alias | 96 |
+| Tópicos de ajuda | 78 |
+| Utils do framework | 35 |
+| Núcleo | 31 |
+| FAQs/tutoriais | 29 |
+| Funções | 34 |
+| Variáveis | 10 |
+| Completions | 9 |
+| Módulos | 7 |
+| Priority | 4 |
+
+Linguagens: bash 2.345 · fish 1.373 · python 51 · zsh 6 · sh 4.
+Entradas com rótulo de risco: destructive 518 · interactive 356 ·
+privileged 101 · gui 93 · network 76 · remote-code 3.
+Rode `shell-utils list` para os números ao vivo.
+
+## 🔄 Migrando da 1.x
+
+Aliases renomeados (`curl_help`, `clear_art`, `reboot_wait`, …),
+extras de inicialização opt-in, o novo instalador e os sufixos da
+paleta de cores estão documentados em
+[docs/MIGRATION.md](docs/MIGRATION.md).
+
+## 📄 Licença
+
+GPLv3 — veja [LICENSE](LICENSE). Créditos: Felipe Facundes e os
+autores das coleções vendorizadas, creditados nos seus scripts.

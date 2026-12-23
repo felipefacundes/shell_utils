@@ -143,7 +143,15 @@ check_files()
         mv -f "${i}" "`echo ${i} | sed 's#[][,><,#,$,*,&,",!,¨,%,=,+,}{,~,^,|,]##g' | tr '[A-Z]' '[a-z]'`"
     done
     #GLOBIGNORE=*.ani:*.cur:pngs
-    rm -rf -- !(*.ani|*.cur|pngs)
+    # Remove everything except the theme files and pngs/ (no extglob:
+    # it broke bash -n and made this rm depend on parse-time options).
+    local _entry
+    for _entry in ./*; do
+        case ${_entry##*/} in
+            *.ani|*.cur|pngs) ;;
+            *) rm -rf -- "$_entry" ;;
+        esac
+    done
 }
 
 size_options()
@@ -492,7 +500,8 @@ single_pointer()
     extract_theme
     check_files
 
-    if [[ $((ls -l *.ani || ls -l *.cur) | wc -l ) = 1 ]] >/dev/null 2>&1; then 
+    _theme_count=$(find . -maxdepth 1 \( -iname '*.ani' -o -iname '*.cur' \) | wc -l)
+    if [[ $_theme_count -eq 1 ]]; then 
         method
         size_options
         convert_theme

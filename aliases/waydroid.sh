@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 #####################################################
 ##################### Waydroid ######################
 alias waydroids='~/.shell_utils/scripts/waydroid-start'

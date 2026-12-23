@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias ffpa='ffplay -autoexit -nodisp'
 alias ffp_sub='~/.shell_utils/scripts/ffplay-subtitled'
 alias ffp_leg='ffp_sub'

@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
-
-tput bold
-tput setaf 3
-echo "sudo nft flush ruleset"
-tput sgr0 
-echo
+# flush-nft — remove ALL nftables rules. Destructive: your firewall
+# becomes wide open until rules are reloaded.
+# Usage: flush-nft [--yes] [--dry-run]
+# License: GPLv3 · Credits: Felipe Facundes
+set -euo pipefail
+case "${1:-}" in
+    -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --dry-run) echo "dry-run: sudo nft flush ruleset"; exit 0 ;;
+    --yes|-y) ;;
+    "") read -r -p 'Flush ALL nftables rules? [y/N] ' reply
+        [[ "$reply" == [yYsS]* ]] || { echo 'aborted'; exit 1; } ;;
+    *) echo "flush-nft: unknown option: $1" >&2; exit 2 ;;
+esac
+command -v nft >/dev/null || { echo 'flush-nft: nft not found' >&2; exit 1; }
 sudo nft flush ruleset
+echo 'nftables ruleset flushed'

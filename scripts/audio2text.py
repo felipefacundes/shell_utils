@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -43,7 +43,7 @@ def audio_to_text(input_file, output_file, language):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Converts audio in .wav format, up to 3 minutes, into a text file.")
-    parser.add_argument("-i", "--input", help="Input audio file (e.g., my_audio.wav)")
+    parser.add_argument("-i", "--input", required=True, help="Input audio file (e.g., my_audio.wav)")
     parser.add_argument("-o", "--output", help="Name of the output file (e.g., output_file.txt)")
     parser.add_argument("-l", "--language", help="Language for speech recognition (default: en-US)", default="en-US")
 

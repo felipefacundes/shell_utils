@@ -1,150 +1,72 @@
-#!/usr/bin/env fish
-# License: GPLv3
-# Credits: Felipe Facundes
+# notifications.fish — optional beep/desktop notification after each command.
+# Config: ~/.config/shell_utils/shell_utils_notifications.conf (BEEP=0|1,
+# NOTIFY=0|1), parsed with a whitelist, never sourced. Same file as bash/zsh.
+# License: GPLv3 · Credits: Felipe Facundes
 
-: "
-SHELL BEEP NOTIFICATION SYSTEM - SHELL_UTILS FRAMEWORK
+set -g __shell_utils_notify_conf $HOME/.config/shell_utils/shell_utils_notifications.conf
+if set -q XDG_CONFIG_HOME; and test -n "$XDG_CONFIG_HOME"
+    set -g __shell_utils_notify_conf $XDG_CONFIG_HOME/shell_utils/shell_utils_notifications.conf
+end
+set -q BEEP; or set -gx BEEP 0
+set -q NOTIFY; or set -gx NOTIFY 0
 
-DESCRIPTION:
-    This script configures an audio notification system for Fish shell,
-    integrated with the SHELL_UTILS framework. When enabled, it emits
-    a sound after each command execution in the terminal.
-
-REQUIREMENTS:
-    - Must be loaded via 'source' in the current shell
-    - beep-sound script must be located at ~/.shell_utils/scripts/
-    - Sound support on the system (afplay on macOS, paplay on Linux, etc)
-
-INSTALLATION:
-    source /path/to/this/script.fish
-
-CONFIGURATION:
-    The system uses a configuration file at:
-    ~/.config/shell_utils/shell_utils_notifications.conf
-
-    To ENABLE sound:
-        echo 'set BEEP 1' | tee ~/.config/shell_utils/shell_utils_notifications.conf
-
-    To DISABLE sound:
-        echo 'set BEEP 0' | tee ~/.config/shell_utils/shell_utils_notifications.conf
-
-    To ENABLE notifications:
-        echo 'set NOTIFY 1' | tee -a ~/.config/shell_utils/shell_utils_notifications.conf
-
-    To DISABLE notifications:
-        echo 'set NOTIFY 0' | tee -a ~/.config/shell_utils/shell_utils_notifications.conf
-
-FEATURES:
-    - Creates a 'beep_sound' function to play sound in background
-    - Suppresses all command output (PID, etc)
-    - Uses Fish event system to monitor command completion
-    - Removes temporary variables after configuration
-
-COMPATIBILITY:
-    - Fish 3.0+
-    - macOS (afplay) and Linux (paplay/other)
-
-CREATED FUNCTION:
-    beep_sound - Executes the sound script in background without output
-
-FILES:
-    ~/.config/shell_utils/shell_utils_notifications.conf - Configuration
-    ~/.shell_utils/scripts/beep-sound - Main sound script
-
-USAGE EXAMPLES:
-    # Reload configuration
-    source ~/.shell_utils/scripts/shell_beep_sound.fish
-
-    # Temporarily enable/disable
-    set -gx BEEP 1  # Enable
-    set -gx BEEP 0  # Disable
-    set -gx NOTIFY 1  # Enable notifications
-    set -gx NOTIFY 0  # Disable notifications
-
-    # Test sound manually
-    beep_sound
-
-NOTES:
-    - Sound is executed in background to not block the terminal
-    - All output is redirected to /dev/null
-    - The system respects persistent configuration in the .conf file
-"
-
-set -g CONFIG_DIR "$HOME/.config/shell_utils"
-set -g CONFIG_FILE "$CONFIG_DIR/shell_utils_notifications.fish_conf"
-
-function beep_sound --description "Play beep sound silently"
-    ~/.shell_utils/scripts/beep-sound -d >/dev/null 2>&1 &
+if not test -f $__shell_utils_notify_conf
+    mkdir -p (dirname $__shell_utils_notify_conf) 2>/dev/null
+    printf '# shell_utils notifications\nBEEP=0\nNOTIFY=0\n' > $__shell_utils_notify_conf 2>/dev/null
+end
+if test -f $__shell_utils_notify_conf
+    for line in (cat $__shell_utils_notify_conf)
+        set -l parts (string split -m 1 '=' -- $line)
+        if test (count $parts) -eq 2
+            switch $parts[1]
+                case BEEP
+                    contains -- $parts[2] 0 1; and set -gx BEEP $parts[2]
+                case NOTIFY
+                    contains -- $parts[2] 0 1; and set -gx NOTIFY $parts[2]
+            end
+        end
+    end
 end
 
-# Create config file if it doesn't exist
-if not test -f "$CONFIG_FILE"
-    mkdir -p "$CONFIG_DIR"
-
-    echo "
-# Shell Utils Notifications Configuration
-# 
-# BEEP: Audio feedback after command completion
-#   set BEEP 1 - Enable sound notifications
-#   set BEEP 0 - Disable sound notifications
-#
-# NOTIFY: Desktop notifications after command completion  
-#   set NOTIFY 1 - Enable desktop notifications
-#   set NOTIFY 0 - Disable desktop notifications
-#
-# Examples:
-#   set BEEP 1
-#   set NOTIFY 0
-#
-# To modify: edit this file or use the commands:
-#   enable_beep / disable_beep
-#   enable_notify / disable_notify
-
-set BEEP 0
-set NOTIFY 0
-" | tee "$CONFIG_FILE" 1>/dev/null
+function beep_sound --description 'Play beep sound silently'
+    set -q SHELL_UTILS_HOME; or set -gx SHELL_UTILS_HOME $HOME/.shell_utils
+    $SHELL_UTILS_HOME/scripts/beep-sound -d >/dev/null 2>&1 &
 end
 
-# Source config file if it exists
-if test -f "$CONFIG_FILE"
-    source "$CONFIG_FILE"
-end
-
-# Fish event handler for command completion
-function fish_postexec --on-event fish_postexec
-    set exit_status $status
-
+# Named handler, not fish_postexec itself: never clobber the user's own.
+function __shell_utils_notify_hook --on-event fish_postexec
+    set -l exit_status $status
     if test "$BEEP" = 1
         beep_sound
     end
-
-    if test "$NOTIFY" = 1
+    if test "$NOTIFY" = 1; and command -v notify-send >/dev/null 2>&1
         notify-send "Command finished" "Status: $exit_status"
     end
 end
 
+function __shell_utils_notify_set --argument-names key value persist
+    set -gx $key $value
+    if test "$persist" = 1
+        mkdir -p (dirname $__shell_utils_notify_conf) 2>/dev/null
+        set -l tmp (mktemp)
+        if test -f $__shell_utils_notify_conf
+            grep -v "^$key=" $__shell_utils_notify_conf > $tmp; or true
+        end
+        echo "$key=$value" >> $tmp
+        mv $tmp $__shell_utils_notify_conf
+        echo "$key=$value (saved)"
+    else
+        echo "$key=$value (this session)"
+    end
+end
+
 function beep_toggle
-	set -l conf_file ~/.config/shell_utils/shell_utils_notifications.conf
-    if test "$BEEP" = "0"
-        set BEEP 1
-        echo -e "🗹 BEEP temporarily set to: $BEEP\n💡 For persistent setting, edit BEEP in: $conf_file"
-    else
-        set BEEP 0
-        echo -e "🗵 BEEP temporarily set to: $BEEP\n💡 For persistent setting, edit BEEP in: $conf_file"
-    end
+    test "$BEEP" = 1; and __shell_utils_notify_set BEEP 0 0; or __shell_utils_notify_set BEEP 1 0
 end
-
 function notify_toggle
-	set -l conf_file ~/.config/shell_utils/shell_utils_notifications.conf
-    if test "$NOTIFY" = "0"
-        set NOTIFY 1
-        echo -e "🗹 NOTIFY temporarily set to: $NOTIFY\n💡 For persistent setting, edit NOTIFY in: $conf_file"
-    else
-        set NOTIFY 0
-        echo -e "🗵 NOTIFY temporarily set to: $NOTIFY\n💡 For persistent setting, edit NOTIFY in: $conf_file"
-    end
+    test "$NOTIFY" = 1; and __shell_utils_notify_set NOTIFY 0 0; or __shell_utils_notify_set NOTIFY 1 0
 end
-
-# Clean up temporary variables
-set -e CONFIG_DIR
-set -e CONFIG_FILE
+function enable_beep;    __shell_utils_notify_set BEEP 1 1; end
+function disable_beep;   __shell_utils_notify_set BEEP 0 1; end
+function enable_notify;  __shell_utils_notify_set NOTIFY 1 1; end
+function disable_notify; __shell_utils_notify_set NOTIFY 0 1; end

@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
-
-: <<'DOCUMENTATION'
-A utility to facilitate the use of the TAR command
-DOCUMENTATION
-
-directory="$1"
-
-# Remove all trailing slashes
-while [[ "$directory" == */ && "$directory" != "/" ]]; do
-    directory="${directory%/}"
+# tar-it — archive a file or directory into <name>.tar beside you.
+# Usage: tar-it [--force] PATH
+# The archive keeps the full base name (meu.projeto -> meu.projeto.tar;
+# the old version cut at the first dot) and refuses to overwrite an
+# existing archive without --force. Paths are stored relative.
+# License: GPLv3 · Credits: Felipe Facundes
+set -euo pipefail
+force=0
+target=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --force|-f) force=1; shift ;;
+        -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*) echo "tar-it: unknown option: $1" >&2; exit 2 ;;
+        *) target="$1"; shift ;;
+    esac
 done
-
-if [[ ! -e "$directory" && ! -L "$directory" ]]; then
-    echo "${0##*/} file or directory"
-    echo "Or"
-    echo 'tar -cf file_name.tar file_or_dir'
-else
-    # Use basename for the archive name so full paths don't break it
-    base_name="$(basename "$directory")"
-    tar -cf "${base_name%.*}.tar" "$directory"
+[[ -n "$target" ]] || { echo "Usage: ${0##*/} [--force] PATH" >&2; exit 2; }
+target="${target%/}"
+[[ -e "$target" || -L "$target" ]] || {
+    echo "tar-it: not found: $target" >&2; exit 1; }
+base="$(basename "$target")"
+archive="${base}.tar"
+if [[ -e "$archive" && "$force" != 1 ]]; then
+    echo "tar-it: $archive already exists (use --force to overwrite)" >&2
+    exit 1
 fi
+parent="$(dirname "$target")"
+tar -cf "$archive" -C "$parent" "$base"
+echo "created $archive"

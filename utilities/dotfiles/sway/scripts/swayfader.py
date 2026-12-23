@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 from i3ipc import Connection, Event
 from threading import Thread
 from time import sleep

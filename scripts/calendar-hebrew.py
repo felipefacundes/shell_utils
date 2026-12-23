@@ -10,7 +10,6 @@ from datetime import date
 import holidays
 import sys
 import os
-import locale
 
 # ==================== LANGUAGE DETECTION & TRANSLATIONS ====================
 def detect_system_language():

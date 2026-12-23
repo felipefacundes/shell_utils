@@ -1,90 +1,81 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
+# shell-history-security — obfuscate dangerous commands in shell history
+# so an accidental up-arrow + Enter cannot re-run `rm`/`mv` verbatim:
+# they become rm_locked/mv_locked (commands that do not exist), and
+# /dev/sdX device paths are masked.
+#
+# Opt-in only: the loader runs this solely when
+# SHELL_UTILS_HISTORY_SECURITY=1. Config
+# (~/.config/shell_utils/history-security.conf, HISTORY_SECURITY=0|1)
+# is parsed with a whitelist, never sourced. Files are replaced
+# atomically under flock, preserving permissions, and only when the
+# sanitised output has exactly as many lines as the original.
+# License: GPLv3 · Credits: Felipe Facundes
+set -uo pipefail
 
-# History Security Sanitizer
-# Sanitizes zsh, bash, and fish history files by obfuscating dangerous commands.
-
-# Define configuration directory and file
-CONFIG_DIR="${shell_utils_configs:-$HOME/.config/shell_utils}"
-CONFIG_FILE="${CONFIG_DIR}/history-security.conf"
-
-# Create configuration file if it doesn't exist
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/shell_utils"
+CONFIG_FILE="$CONFIG_DIR/history-security.conf"
+mkdir -p "$CONFIG_DIR" 2>/dev/null || true
 if [[ ! -f "$CONFIG_FILE" ]]; then
-    mkdir -p "$CONFIG_DIR"
-    touch "$CONFIG_FILE"
-    cat <<EOF >| "$CONFIG_FILE"
-# History Security Configuration
-# Set HISTORY_SECURITY to 1 to enable history sanitization.
-# Set to 0 to disable.
-HISTORY_SECURITY=1
-EOF
+    printf '# Set HISTORY_SECURITY to 1 to enable, 0 to disable.\nHISTORY_SECURITY=1\n' \
+        > "$CONFIG_FILE" 2>/dev/null || true
 fi
 
-# Source the configuration file
-# shellcheck source=/dev/null
-source "$CONFIG_FILE"
-
-# Exit early if sanitization is disabled
-if [[ "${HISTORY_SECURITY:-1}" != "1" ]]; then
-    exit 0
+enabled=1
+if [[ -f "$CONFIG_FILE" ]]; then
+    value="$(sed -n 's/^HISTORY_SECURITY=\([01]\)$/\1/p' "$CONFIG_FILE" | head -n 1)"
+    [[ -n "$value" ]] && enabled="$value"
 fi
+[[ "$enabled" == 1 ]] || exit 0
 
-# Define history file paths
-ZSH_HIST="${ZSH_HISTORY:-$HOME/.zsh_history}"
-BASH_HIST="${BASH_HISTORY:-$HOME/.bash_history}"
-FISH_HIST="${XDG_DATA_HOME:-$HOME/.local/share}/fish/fish_history"
-
-# Function to sanitize a specific history file safely
 sanitize_file() {
-    local file="$1"
-    local shell_type="$2"
-    local tmp_file
-
-    # Skip if the file does not exist or is empty
+    local file="$1" shell_type="$2"
     [[ -s "$file" ]] || return 0
-
-    # Create a temporary file in the same directory to ensure atomic replacement
-    tmp_file=$(mktemp "${file}.XXXXXX") || return 1
-
+    local tmp
+    tmp="$(mktemp "${file}.XXXXXX")" || return 1
+    # Hold a lock so a shell appending history cannot race the replace.
+    exec 8>"${file}.lock" || { rm -f "$tmp"; return 1; }
+    command -v flock >/dev/null && flock 8
+    local sed_exprs=()
     if [[ "$shell_type" == "fish" ]]; then
-        sed -e 's#cmd: rm #cmd: rm_locked #g' \
-            -e 's#cmd: sudo rm #cmd: rm_locked #g' \
-            -e 's#cmd: doas rm #cmd: rm_locked #g' \
-            -e 's#cmd: mv #cmd: mv_locked #g' \
-            -e 's#cmd: sudo mv #cmd: mv_locked #g' \
-            -e 's#cmd: doas mv #cmd: mv_locked #g' \
-            -e 's|/dev/sd[abcdefghij][123456789]|/dev/sdX|g' \
-            -e 's|/dev/sd[abcdefghij]|/dev/sdX|g' \
-            "$file" >| "$tmp_file"
+        sed_exprs=(
+            -e 's#cmd: rm #cmd: rm_locked #g'
+            -e 's#cmd: sudo rm #cmd: rm_locked #g'
+            -e 's#cmd: doas rm #cmd: rm_locked #g'
+            -e 's#cmd: mv #cmd: mv_locked #g'
+            -e 's#cmd: sudo mv #cmd: mv_locked #g'
+            -e 's#cmd: doas mv #cmd: mv_locked #g'
+        )
     else
-        # Default logic for zsh and bash
-        sed -e 's#;rm #;rm_locked #g' \
-            -e 's#^rm #rm_locked #g' \
-            -e 's#^sudo rm #rm_locked #g' \
-            -e 's#^doas rm #rm_locked #g' \
-            -e 's#;sudo rm #;rm_locked #g' \
-            -e 's#;doas rm #;rm_locked #g' \
-            -e 's#^mv #mv_locked #g' \
-            -e 's#^sudo mv #mv_locked #g' \
-            -e 's#^doas mv #mv_locked #g' \
-            -e 's#;mv #;mv_locked #g' \
-            -e 's#;sudo mv #;mv_locked #g' \
-            -e 's#;doas mv #;mv_locked #g' \
-            -e 's|/dev/sd[abcdefghij][123456789]|/dev/sdX|g' \
-            -e 's|/dev/sd[abcdefghij]|/dev/sdX|g' \
-            "$file" >| "$tmp_file"
+        sed_exprs=(
+            -e 's#;rm #;rm_locked #g' -e 's#^rm #rm_locked #g'
+            -e 's#^sudo rm #rm_locked #g' -e 's#^doas rm #rm_locked #g'
+            -e 's#;sudo rm #;rm_locked #g' -e 's#;doas rm #;rm_locked #g'
+            -e 's#^mv #mv_locked #g' -e 's#^sudo mv #mv_locked #g'
+            -e 's#^doas mv #mv_locked #g' -e 's#;mv #;mv_locked #g'
+            -e 's#;sudo mv #;mv_locked #g' -e 's#;doas mv #;mv_locked #g'
+        )
     fi
-
-    # Replace original file with the sanitized version
-    if [[ -s "$tmp_file" ]]; then
-        mv -f -- "$tmp_file" "$file"
-    else
-        rm -f -- "$tmp_file"
+    sed_exprs+=(
+        -e 's|/dev/sd[a-z][0-9]|/dev/sdX|g'
+        -e 's|/dev/sd[a-z]|/dev/sdX|g'
+    )
+    if ! sed "${sed_exprs[@]}" "$file" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
     fi
+    # A truncated result must never replace the original.
+    local before after
+    before="$(wc -l < "$file")"
+    after="$(wc -l < "$tmp")"
+    if [[ "$before" != "$after" ]]; then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod --reference="$file" "$tmp" 2>/dev/null || chmod 600 "$tmp"
+    mv -f -- "$tmp" "$file"
 }
 
-# Run sanitization
-sanitize_file "$ZSH_HIST" "zsh"
-sanitize_file "$BASH_HIST" "bash"
-sanitize_file "$FISH_HIST" "fish"
+sanitize_file "${HISTFILE:-$HOME/.bash_history}" bash
+sanitize_file "$HOME/.zsh_history" zsh
+sanitize_file "${XDG_DATA_HOME:-$HOME/.local/share}/fish/fish_history" fish

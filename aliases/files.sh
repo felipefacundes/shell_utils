@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias remove_extension='helps remove_extension'
 alias recent_files='helps recent_files'
 

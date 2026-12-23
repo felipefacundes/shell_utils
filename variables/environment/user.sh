@@ -1,5 +1,7 @@
-export TERM="xterm-256color"
-export COLORTERM=truecolor
+# shellcheck shell=bash
+# Respect the TERM of whoever connected (SSH/tmux/kitty know best).
+export TERM="${TERM:-xterm-256color}"
+export COLORTERM="${COLORTERM:-truecolor}"
 export CLICOLOR=1
 export CLICOLOR_FORCE=1
 export FORCE_COLOR=true

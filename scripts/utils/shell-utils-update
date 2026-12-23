@@ -1,676 +1,146 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
-
-: <<'DOCUMENTATION'
-SHELL_UTILS CHECK UPDATE
-Enhanced with better error handling, index corruption recovery,
-repository integrity verification, and defenses against local
-tampering with the framework repository.
-
-Design contract:
-  - The core of the framework (~/.shell_utils) must always match the
-    official upstream (felipefacundes/shell_utils).
-  - Users are expected to place their own overrides in a separate
-    directory that is sourced last by the framework, never inside the
-    core tree.
-  - Therefore, discarding local modifications to tracked files with
-    'git reset --hard origin/main' is intentional and safe.
-DOCUMENTATION
-
-# ---------------------------------------------------------------------------
-# Safety options: abort on unset variables and pipe failures.
-# Note: -e is intentionally NOT used because the update flow relies on
-# checking exit codes manually in several branches.
-# ---------------------------------------------------------------------------
+# shell-utils-update — check for and apply shell_utils updates.
+#
+# Safety contract (v2):
+#   * Opt-in: automatic mode does nothing unless SHELL_UTILS_AUTO_UPDATE=1
+#     (environment or ~/.config/shell_utils/shell_utils_update.conf).
+#   * The interval check runs BEFORE any network access, so opening a
+#     terminal inside the interval costs zero latency.
+#   * All paths are absolute (derived from SHELL_UTILS_HOME); nothing is
+#     read or executed relative to the caller's working directory. The
+#     old version executed ./post_update.sh from wherever you happened
+#     to open the terminal.
+#   * Local modifications are never silently discarded: before updating,
+#     a patch of your changes is saved under
+#     ~/.local/share/shell_utils/backups/ and its path is printed.
+#   * Config is parsed with a whitelist, never sourced.
+#   * One update at a time, via flock.
+#
+# Usage:
+#   shell-utils-update            auto mode (opt-in + interval gated)
+#   shell-utils-update --check    report only, change nothing
+#   shell-utils-update --update   apply now (implies --force)
+#   shell-utils-update --force    ignore the interval in auto mode
+# Exit codes: 0 ok/up-to-date · 1 update available (--check) or error ·
+#             2 usage error.
+# License: GPLv3 · Credits: Felipe Facundes
 set -uo pipefail
 
-SHELL_UTILS_AUTO_UPDATE=${SHELL_UTILS_AUTO_UPDATE:=0}
-UPDATE_CHECK_INTERVAL=${UPDATE_CHECK_INTERVAL:=21600} # Interval in seconds (6 hours)
-SHORT_INTERVAL_THRESHOLD=180
-TMPDIR="${TMPDIR:-/tmp}"
-CONFIG_DIR="${HOME}/.config/shell_utils"
-CONFIG_FILE="${CONFIG_DIR}/shell_utils_update.conf"
-GITHUB_REPO="felipefacundes/shell_utils"
-LOCAL_PATH="${HOME}/.shell_utils"
-LAST_UPDATE_FILE="${TMPDIR}/shell_utils_last_update"
-UPDATE_LOCK_FILE="${TMPDIR}/shell_utils_update.lock"
-ARGUMENT="${1:-}"
-YELLOW='\033[1;33m'
-GREEN='\033[1;32m'
-RED='\033[1;31m'
-NC='\033[0m'
+SHELL_UTILS_HOME="${SHELL_UTILS_HOME:-$HOME/.shell_utils}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/shell_utils"
+CONFIG_FILE="$CONFIG_DIR/shell_utils_update.conf"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/shell_utils"
+BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/shell_utils/backups"
+LAST_CHECK_FILE="$STATE_DIR/last_update_check"
+LOCK_FILE="$STATE_DIR/update.lock"
+UPDATE_CHECK_INTERVAL="${UPDATE_CHECK_INTERVAL:-21600}" # 6 hours
+EXPECTED_REPO="${SHELL_UTILS_REPO:-felipefacundes/shell_utils}"
 
-declare -A MESSAGES
-
-# ---------------------------------------------------------------------------
-# Locale-aware messages. ANSI escape sequences are stored literally as
-# "\033[...m" and are interpreted later by printf '%b' in log_message().
-# Using '%s' would print them verbatim instead of coloring the text.
-# ---------------------------------------------------------------------------
-if [[ "${LANG,,}" =~ pt_ ]]; then
-    MESSAGES=(
-        ["framework_not_found"]="Shell Utils não encontrado. Clonando repositório..."
-        ["error_no_internet"]="${RED}Erro: Sem conexão com a internet! Nenhuma atualização pode ser encontrada!${NC}"
-        ["repo_clone_error"]="${RED}Erro ao clonar repositório${NC}"
-        ["updates_found"]="${YELLOW}Novas atualizações encontradas. Atualizando...${NC}"
-        ["update_success"]="${GREEN}Shell Utils atualizado com sucesso!${NC}"
-        ["update_error"]="${RED}Erro ao atualizar Shell Utils${NC}"
-        ["rebase_error"]="${RED}Erro durante o rebase. Abortando...${NC}"
-        ["rebase_abort"]="SHELL_UTILS: executando 'git rebase --abort'..."
-        ["was_an_error"]="${RED}Houve um erro de atualização.${NC}"
-        ["updated"]="${YELLOW}O SHELL_UTILS foi atualizado, não há nada a fazer!${NC}"
-        ["stash_conflict"]="${YELLOW}Aviso: Suas alterações locais não puderam ser reaplicadas automaticamente devido a um conflito.${NC}\n${YELLOW}Elas estão salvas no stash. Use 'git stash list' e 'git stash pop' manualmente.${NC}"
-        ["index_repaired"]="${YELLOW}Índice do Git corrompido detectado e reparado automaticamente.${NC}"
-        ["not_a_git_repo"]="${RED}Erro: O diretório existe mas não é um repositório Git válido.${NC}"
-        ["remote_mismatch"]="${RED}Erro: O remote 'origin' aponta para um repositório não autorizado. Abortando.${NC}"
-        ["repo_tampered"]="${RED}Erro: Detectada tentativa de modificação no core da framework. Restaurando versão oficial.${NC}"
-        ["help"]=$(
-    cat <<EOF
-SHELL_UTILS CHECK UPDATE
-===========================================
-Este script verifica e atualiza automaticamente a framework SHELL_UTILS, garantindo que você tenha sempre a versão mais recente.
-
-USO:
-    ${0##*/} [OPÇÃO]
-
-OPÇÕES DISPONÍVEIS:
-    -c, --check    Força uma verificação e atualização manual da framework.
-    -h, --help     Exibe esta mensagem de ajuda.
-
-CONFIGURAÇÃO AUTOMÁTICA:
-    Para permitir atualizações automáticas da framework SHELL_UTILS, é necessário definir a seguinte configuração:
-
-    Arquivo de configuração:
-        ~/.config/shell_utils/shell_utils_update.conf
-
-    Parâmetro necessário:
-        SHELL_UTILS_AUTO_UPDATE=<número>
-        (0 = desativado; qualquer valor maior que 0 = ativado)
-
-    Se esta configuração não estiver definida ou estiver como 0, a atualização automática será desativada.
-
-EXEMPLOS:
-    - Para executar uma atualização manual:
-        ${0##*/} -c
-
-    - Para ativar atualizações automáticas:
-        echo "SHELL_UTILS_AUTO_UPDATE=1" > ~/.config/shell_utils/shell_utils_update.conf
-
-    - Para desativar atualizações automáticas:
-        echo "SHELL_UTILS_AUTO_UPDATE=0" > ~/.config/shell_utils/shell_utils_update.conf
-
-MECANISMO DE ATUALIZAÇÃO:
-    - O script verifica se há novas versões no repositório oficial.
-    - Se uma nova versão for encontrada, a atualização será aplicada automaticamente.
-    - Qualquer alteração local em arquivos rastreados é descartada; a pasta do usuário é preservada.
-
-BLOQUEIO DE ATUALIZAÇÃO:
-    Para evitar execuções simultâneas, um arquivo de bloqueio temporário é criado em:
-        /tmp/shell_utils_update.lock
-    Se uma atualização foi verificada nos últimos 5 minutos, a verificação será ignorada.
-
-REGISTRO DE ÚLTIMA VERIFICAÇÃO:
-    O timestamp da última verificação bem-sucedida é armazenado em:
-        /tmp/shell_utils_last_update
-    O script respeita um intervalo mínimo de 6 horas entre verificações, a menos que a atualização seja forçada com -c ou --check.
-
-LICENÇA:
-    Este script está licenciado sob a GPLv3.
-
-CREDITOS:
-    Desenvolvido por Felipe Facundes.
-===========================================
-EOF
-        )
-    )
-elif [[ "${LANG,,}" =~ es_ ]]; then
-    MESSAGES=(
-        ["framework_not_found"]="Shell Utils no encontrado. Clonando repositorio..."
-        ["error_no_internet"]="${RED}Error: ¡Sin conexión a internet! No se encontraron actualizaciones.${NC}"
-        ["repo_clone_error"]="${RED}Error al clonar el repositorio${NC}"
-        ["updates_found"]="${YELLOW}Nuevas actualizaciones encontradas. Actualizando...${NC}"
-        ["update_success"]="${GREEN}¡Shell Utils actualizado con éxito!${NC}"
-        ["update_error"]="${RED}Error al actualizar Shell Utils${NC}"
-        ["rebase_error"]="${RED}Error durante el rebase. Abortando...${NC}"
-        ["rebase_abort"]="SHELL_UTILS: ejecutando 'git rebase --abort'..."
-        ["was_an_error"]="${RED}Hubo un error de actualización.${NC}"
-        ["updated"]="${YELLOW}El SHELL_UTILS ha sido actualizado, no hay nada que hacer!${NC}"
-        ["stash_conflict"]="${YELLOW}Advertencia: Sus cambios locales no se pudieron reaplicar automáticamente debido a un conflicto.${NC}\n${YELLOW}Están guardados en el stash. Use 'git stash list' y 'git stash pop' manualmente.${NC}"
-        ["index_repaired"]="${YELLOW}Índice de Git corrupto detectado y reparado automáticamente.${NC}"
-        ["not_a_git_repo"]="${RED}Error: El directorio existe pero no es un repositorio Git válido.${NC}"
-        ["remote_mismatch"]="${RED}Error: El remote 'origin' apunta a un repositorio no autorizado. Abortando.${NC}"
-        ["repo_tampered"]="${RED}Error: Detectado intento de modificación en el core de la framework. Restaurando versión oficial.${NC}"
-        ["help"]=$(
-    cat <<EOF
-VERIFICACIÓN DE ACTUALIZACIÓN DE SHELL_UTILS
-===========================================
-Este script verifica y actualiza automáticamente la framework SHELL_UTILS, asegurando que siempre tenga la versión más reciente.
-
-USO:
-    ${0##*/} [OPCIÓN]
-
-OPCIONES DISPONIBLES:
-    -c, --check    Fuerza una verificación y actualización manual de la framework.
-    -h, --help     Muestra este mensaje de ayuda.
-
-CONFIGURACIÓN AUTOMÁTICA:
-    Para permitir actualizaciones automáticas de la framework SHELL_UTILS, es necesario definir la siguiente configuración:
-
-    Archivo de configuración:
-        ~/.config/shell_utils/shell_utils_update.conf
-
-    Parámetro necesario:
-        SHELL_UTILS_AUTO_UPDATE=<número>
-        (0 = desactivado; cualquier valor mayor que 0 = activado)
-
-    Si esta configuración no está definida o está como 0, la actualización automática será desactivada.
-
-EJEMPLOS:
-    - Para realizar una actualización manual:
-        ${0##*/} -c
-
-    - Para habilitar actualizaciones automáticas:
-        echo "SHELL_UTILS_AUTO_UPDATE=1" > ~/.config/shell_utils/shell_utils_update.conf
-
-    - Para desactivar actualizaciones automáticas:
-        echo "SHELL_UTILS_AUTO_UPDATE=0" > ~/.config/shell_utils/shell_utils_update.conf
-
-MECANISMO DE ACTUALIZACIÓN:
-    - El script verifica si hay nuevas versiones en el repositorio oficial.
-    - Si se encuentra una nueva versión, la actualización se aplicará automáticamente.
-    - Cualquier cambio local en archivos rastreados se descarta; la carpeta del usuario se preserva.
-
-BLOQUEO DE ACTUALIZACIÓN:
-    Para evitar ejecuciones simultáneas, se crea un archivo de bloqueo temporal en:
-        /tmp/shell_utils_update.lock
-    Si se ha verificado una actualización en los últimos 5 minutos, se ignorará la verificación.
-
-REGISTRO DE ÚLTIMA VERIFICACIÓN:
-    La marca de tiempo de la última verificación exitosa se almacena en:
-        /tmp/shell_utils_last_update
-    El script respeta un intervalo mínimo de 6 horas entre verificaciones, a menos que la actualización sea forzada con -c o --check.
-
-LICENCIA:
-    Este script está licenciado bajo la GPLv3.
-
-CRÉDITOS:
-    Desarrollado por Felipe Facundes.
-===========================================
-EOF
-        )
-    )
-else
-    MESSAGES=(
-        ["framework_not_found"]="Shell Utils directory not found. Cloning repository..."
-        ["error_no_internet"]="${RED}Error: No internet connection! No update can be found.${NC}"
-        ["repo_clone_error"]="${RED}Error cloning repository${NC}"
-        ["updates_found"]="${YELLOW}New updates found. Updating...${NC}"
-        ["update_success"]="${GREEN}Shell Utils successfully updated!${NC}"
-        ["update_error"]="${RED}Error updating Shell Utils${NC}"
-        ["rebase_error"]="${RED}Error during rebase. Aborting...${NC}"
-        ["rebase_abort"]="SHELL_UTILS: running 'git rebase --abort'..."
-        ["was_an_error"]="${RED}There was an error updating.${NC}"
-        ["updated"]="${YELLOW}The SHELL_UTILS has been updated, there is nothing to do!${NC}"
-        ["stash_conflict"]="${YELLOW}Warning: Your local changes could not be reapplied automatically due to a conflict.${NC}\n${YELLOW}They are saved in the stash. Use 'git stash list' and 'git stash pop' manually.${NC}"
-        ["index_repaired"]="${YELLOW}Corrupted Git index detected and repaired automatically.${NC}"
-        ["not_a_git_repo"]="${RED}Error: Directory exists but is not a valid Git repository.${NC}"
-        ["remote_mismatch"]="${RED}Error: Remote 'origin' points to an unauthorized repository. Aborting.${NC}"
-        ["repo_tampered"]="${RED}Error: Attempt to modify framework core detected. Restoring official version.${NC}"
-        ["help"]=$(
-    cat <<EOF
-SHELL_UTILS CHECK UPDATE
-===========================================
-This script checks and automatically updates the SHELL_UTILS framework, ensuring that you always have the latest version.
-
-USAGE:
-    ${0##*/} [OPTION]
-
-AVAILABLE OPTIONS:
-    -c, --check    Forces a manual check and update of the framework.
-    -h, --help     Displays this help message.
-
-AUTOMATIC CONFIGURATION:
-    To allow automatic updates of the SHELL_UTILS framework, the following configuration must be set:
-
-    Configuration file:
-        ~/.config/shell_utils/shell_utils_update.conf
-
-    Required parameter:
-        SHELL_UTILS_AUTO_UPDATE=<number>
-        (0 = disabled; any value greater than 0 = enabled)
-
-    If this configuration is not set or is set to 0, automatic updates will be disabled.
-
-EXAMPLES:
-    - To perform a manual update:
-        ${0##*/} -c
-
-    - To enable automatic updates:
-        echo "SHELL_UTILS_AUTO_UPDATE=1" > ~/.config/shell_utils/shell_utils_update.conf
-
-    - To disable automatic updates:
-        echo "SHELL_UTILS_AUTO_UPDATE=0" > ~/.config/shell_utils/shell_utils_update.conf
-
-UPDATE MECHANISM:
-    - The script checks for new versions in the official repository.
-    - If a new version is found, the update will be applied automatically.
-    - Any local change to tracked files is discarded; the user's own folder is preserved.
-
-UPDATE LOCK:
-    To prevent simultaneous executions, a temporary lock file is created at:
-        /tmp/shell_utils_update.lock
-    If an update has been checked in the last 5 minutes, the check will be skipped.
-
-LAST CHECK LOG:
-    The timestamp of the last successful check is stored in:
-        /tmp/shell_utils_last_update
-    The script respects a minimum interval of 6 hours between checks, unless the update is forced with -c or --check.
-
-LICENSE:
-    This script is licensed under the GPLv3.
-
-CREDITS:
-    Developed by Felipe Facundes.
-===========================================
-EOF
-        )
-    )
-fi
-
-# ---------------------------------------------------------------------------
-# Logging helper.
-# '%b' interprets the ANSI escape sequences embedded in MESSAGES[...],
-# producing real colors instead of printing them as literal text.
-# '%s' would NOT interpret them. Timestamp has no escapes, so it stays
-# uncolored regardless of '%b' or '%s'.
-# ---------------------------------------------------------------------------
-log_message() {
-    printf '%b\n' "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >&2
-}
-
-# ---------------------------------------------------------------------------
-# Git wrapper: runs git inside LOCAL_PATH without leaking the cd to callers.
-# ---------------------------------------------------------------------------
-git_command() {
-    ( cd "$LOCAL_PATH" || return 1; command git "$@" )
-}
-
-# ---------------------------------------------------------------------------
-# Verify that LOCAL_PATH is a valid Git repository and that its 'origin'
-# remote points to the official repository. This is the primary defense
-# against a user replacing the framework with a fork or a malicious repo:
-# if origin is redirected, the script aborts before any destructive step.
-# Accepts both HTTPS and SSH forms of the official URL.
-# ---------------------------------------------------------------------------
-verify_repository_integrity() {
-    if [ ! -d "$LOCAL_PATH/.git" ]; then
-        log_message "${MESSAGES[not_a_git_repo]}"
-        return 1
-    fi
-
-    local origin_url
-    origin_url=$(git_command config --get remote.origin.url 2>/dev/null) || origin_url=""
-
-    case "$origin_url" in
-        "https://github.com/$GITHUB_REPO.git"|"https://github.com/$GITHUB_REPO"|"git@github.com:$GITHUB_REPO.git") ;;
-        *)
-            log_message "${MESSAGES[remote_mismatch]}"
-            log_message "Expected: $GITHUB_REPO — Found: ${origin_url:-<empty>}"
-            return 1
-            ;;
+mode="auto"
+force=0
+for arg in "$@"; do
+    case "$arg" in
+        --check|-c) mode="check" ;;
+        --update) mode="update"; force=1 ;;
+        --force) force=1 ;;
+        -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) printf 'shell-utils-update: unknown option: %s\n' "$arg" >&2; exit 2 ;;
     esac
+done
 
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# Detect and repair a corrupted Git index.
-# Prevents the "fatal: unknown index entry format 0x706f0000" error from
-# becoming permanent: once corrupted, every subsequent run would fail the
-# same way without this recovery step. The repair (rm index + git reset)
-# only rebuilds the local cache from HEAD; tracked working-tree files are
-# left untouched.
-# ---------------------------------------------------------------------------
-repair_index_if_needed() {
-    if git_command status >/dev/null 2>&1; then
-        return 0
-    fi
-
-    log_message "${MESSAGES[index_repaired]}"
-
-    rm -f "$LOCAL_PATH/.git/index" "$LOCAL_PATH/.git/index.lock" 2>/dev/null
-    # Visible output: git reports what it is doing while rebuilding the index.
-    git_command reset || return 1
-
-    if ! git_command status >/dev/null 2>&1; then
-        log_message "${MESSAGES[was_an_error]}"
-        return 1
-    fi
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# Primary update path: fetch, hard reset to origin/main, restore config.
-#
-# 'git reset --hard origin/main' is intentional: the framework core must
-# always match the official version. Local modifications to tracked files
-# are discarded, but untracked files (the user's personal folder) are
-# preserved because 'reset --hard' does not touch untracked paths.
-#
-# Git output is deliberately left visible (no '>/dev/null') so the user
-# can see exactly which commit was applied. This does not affect security:
-# the commit content is already local after 'fetch'.
-# ---------------------------------------------------------------------------
-perform_update() {
-    (
-        local old_hash new_hash
-        old_hash=$(git_command rev-parse HEAD 2>/dev/null) || old_hash=""
-
-        # Backup local configuration before touching anything.
-        if [ -f "config.local" ]; then
-            cp config.local config.local.backup
-        fi
-
-        # Fetch the latest from the official repository.
-        # 'fetch' output shows what was downloaded.
-        if ! git_command fetch origin main; then
-            log_message "${MESSAGES[was_an_error]}"
-            exit 1
-        fi
-
-        # Force the local repository to match origin/main exactly.
-        # Git prints "HEAD is now at <hash> <subject>" — the update summary.
-        if ! git_command reset --hard origin/main; then
-            log_message "${MESSAGES[was_an_error]}"
-            exit 1
-        fi
-
-        new_hash=$(git_command rev-parse HEAD 2>/dev/null) || new_hash=""
-
-        # Explicit before/after summary and the list of applied commits.
-        # Purely informational; no security impact.
-        if [ -n "$old_hash" ] && [ -n "$new_hash" ] && [ "$old_hash" != "$new_hash" ]; then
-            printf '%b  %s -> %s\n' "${YELLOW}" "${old_hash:0:12}" "${new_hash:0:12}" >&2
-            git_command --no-pager log --oneline "${old_hash}..${new_hash}" >&2 || true
-        fi
-
-        # Restore local configuration.
-        if [ -f "config.local.backup" ]; then
-            [ -f "config.local" ] && rm config.local
-            mv config.local.backup config.local
-        fi
-
-        # Run post-update script if present. Failures here must not abort
-        # the update, because the core is already in the desired state.
-        if [ -f "post_update.sh" ]; then
-            bash post_update.sh || true
-        fi
-
-        exit 0
-    )
-}
-
-# ---------------------------------------------------------------------------
-# "Gentle" update path: stash, rebase, fallback to hard reset.
-# Kept for compatibility with the original script; not used by the
-# default flow. The trap uses '|| true' so a failing stash pop or rebase
-# abort inside the trap cannot bring the script down under 'set -e'
-# (should -e ever be enabled in the future).
-# ---------------------------------------------------------------------------
-perform_update_user() {
-    (
-        local current_hash
-        current_hash=$(git_command rev-parse HEAD 2>/dev/null) || exit 1
-        local stash_success=0
-
-        if [ -f "config.local" ]; then
-            cp config.local config.local.backup
-        fi
-
-        git_command stash push -m "shell_utils auto-update backup" &>/dev/null || true
-
-        trap '
-            if [ "${stash_success:-0}" -eq 0 ]; then
-                git_command stash pop 2>/dev/null || true
-                git_command rebase --abort 2>/dev/null || true
-                rm -f config.local.backup
-            fi
-        ' EXIT
-
-        if ! git_command pull --rebase --stat origin main; then
-            log_message "${MESSAGES[rebase_error]}"
-            printf '%s\n' "${MESSAGES[rebase_abort]}" >&2
-            git_command rebase --abort 2>/dev/null || true
-
-            # Restore the exact previous state of tracked files.
-            # (Previously used '-- ":!*"' which is a no-op pathspec.)
-            git_command reset --hard "$current_hash" 2>/dev/null || true
-
-            if ! git_command pull --stat origin main; then
-                git_command stash pop 2>/dev/null || true
-                log_message "${MESSAGES[was_an_error]}"
-                exit 1
-            fi
-        fi
-
-        if ! git_command stash pop 2>/dev/null; then
-            log_message "${MESSAGES[stash_conflict]}"
-        fi
-        stash_success=1
-
-        if [ -f "config.local.backup" ]; then
-            [ -f "config.local" ] && rm config.local
-            mv config.local.backup config.local
-        fi
-
-        if [ -f "post_update.sh" ]; then
-            bash post_update.sh || true
-        fi
-
-        exit 0
-    )
-}
-
-# ---------------------------------------------------------------------------
-# Compare local HEAD with origin/main.
-# Returns non-zero on fetch failure so callers do not silently operate on
-# stale remote refs (which could otherwise lead to a reset to an old commit).
-# Hash variables use the '_SU_' prefix to avoid colliding with generic
-# names like LOCAL/REMOTE in the caller's shell.
-# ---------------------------------------------------------------------------
-check_update() {
-    if ! git_command fetch origin main &>/dev/null; then
-        return 1
-    fi
-
-    _SU_LOCAL_HASH=$(git_command rev-parse HEAD 2>/dev/null) || return 1
-    _SU_REMOTE_HASH=$(git_command rev-parse origin/main 2>/dev/null) || return 1
-    export _SU_LOCAL_HASH _SU_REMOTE_HASH
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# Config directory / file bootstrap.
-# ---------------------------------------------------------------------------
-if [ ! -d "$CONFIG_DIR" ]; then
-    mkdir -p "$CONFIG_DIR"
-fi
-
-if [ ! -f "$CONFIG_FILE" ]; then
-    {
-        printf '# If this configuration is not set or is set to 0, automatic updates will be disabled.\n'
-        printf 'SHELL_UTILS_AUTO_UPDATE=1\n'
-        printf 'UPDATE_CHECK_INTERVAL=21600\n'
-    } > "$CONFIG_FILE"
-fi
-
-# ---------------------------------------------------------------------------
-# Sanitized config loading.
-# Replaces a blind 'source "$CONFIG_FILE"' (which would execute arbitrary
-# code placed there) with a whitelist parser:
-#   - SHELL_UTILS_AUTO_UPDATE accepts any non-negative integer
-#     (0 = disabled, any value > 0 = enabled)
-#   - UPDATE_CHECK_INTERVAL accepts only digits
-# Unknown keys are silently ignored.
-# ---------------------------------------------------------------------------
-if [ -f "$CONFIG_FILE" ]; then
+# --- config (whitelist parse) ---------------------------------------------
+auto_update="${SHELL_UTILS_AUTO_UPDATE:-}"
+if [[ -f "$CONFIG_FILE" ]]; then
     while IFS='=' read -r key value; do
-        [[ -z "$key" || "$key" =~ ^[[:space:]]*# ]] && continue
-        key="${key//[[:space:]]/}"
-        value="${value//[[:space:]]/}"
         case "$key" in
             SHELL_UTILS_AUTO_UPDATE)
-                [[ "$value" =~ ^[0-9]+$ ]] && SHELL_UTILS_AUTO_UPDATE="$value"
-                ;;
+                [[ -z "$auto_update" && "$value" == [01] ]] && auto_update="$value" ;;
             UPDATE_CHECK_INTERVAL)
-                [[ "$value" =~ ^[0-9]+$ ]] && UPDATE_CHECK_INTERVAL="$value"
-                ;;
-            *)
-                # Ignore unknown keys silently.
-                ;;
+                [[ "$value" =~ ^[0-9]+$ ]] && UPDATE_CHECK_INTERVAL="$value" ;;
         esac
     done < "$CONFIG_FILE"
 fi
+auto_update="${auto_update:-0}"
 
-# ---------------------------------------------------------------------------
-# Early exit when automatic updates are disabled and no relevant flag given.
-# ---------------------------------------------------------------------------
-if ! [[ "$SHELL_UTILS_AUTO_UPDATE" =~ ^[0-9]+$ ]] || [ "$SHELL_UTILS_AUTO_UPDATE" -le 0 ]; then
-    case "$ARGUMENT" in
-        -c|--check|-h|--help) ;;
-        *) exit 0 ;;
-    esac
+if [[ "$mode" == "auto" && "$auto_update" != "1" ]]; then
+    exit 0
 fi
 
-# ---------------------------------------------------------------------------
-# Clone the framework on first run.
-# ---------------------------------------------------------------------------
-if [ ! -d "$LOCAL_PATH" ]; then
-    log_message "${MESSAGES[framework_not_found]}"
-    if ! git clone --depth 1 "https://github.com/$GITHUB_REPO.git" "$LOCAL_PATH"; then
-        log_message "${MESSAGES[repo_clone_error]}"
-        exit 1
+# --- interval gate, before any network ------------------------------------
+mkdir -p "$STATE_DIR" "$CONFIG_DIR" 2>/dev/null || true
+now="$(date +%s)"
+if [[ "$force" != 1 && -f "$LAST_CHECK_FILE" ]]; then
+    last="$(cat "$LAST_CHECK_FILE" 2>/dev/null || echo 0)"
+    [[ "$last" =~ ^[0-9]+$ ]] || last=0
+    if (( now - last < UPDATE_CHECK_INTERVAL )); then
+        exit 0
     fi
 fi
 
-# ---------------------------------------------------------------------------
-# Argument handling.
-# ---------------------------------------------------------------------------
-case "$ARGUMENT" in
-    -c|--check)
-        if ! git ls-remote "https://github.com/$GITHUB_REPO.git" HEAD &>/dev/null; then
-            log_message "${MESSAGES[error_no_internet]}"
-            exit 1
-        fi
-        if ! check_update; then
-            log_message "${MESSAGES[was_an_error]}"
-            exit 1
-        fi
-        if [ "$_SU_LOCAL_HASH" = "$_SU_REMOTE_HASH" ]; then
-            log_message "${MESSAGES[updated]}"
-            exit 0
-        fi
-        rm -f "$UPDATE_LOCK_FILE" "$LAST_UPDATE_FILE"
-        if ! [[ "$SHELL_UTILS_AUTO_UPDATE" =~ ^[0-9]+$ ]] || [ "$SHELL_UTILS_AUTO_UPDATE" -le 0 ]; then
-            export SHELL_UTILS_AUTO_UPDATE=1
-        fi
-        ;;
-    -h|--help)
-        printf '%s\n' "${MESSAGES[help]}" | less -i
-        exit 0
-        ;;
+# --- single instance --------------------------------------------------------
+exec 9>"$LOCK_FILE" || exit 1
+if command -v flock >/dev/null 2>&1; then
+    flock -n 9 || exit 0
+fi
+
+git -C "$SHELL_UTILS_HOME" rev-parse --git-dir >/dev/null 2>&1 || {
+    printf 'shell-utils-update: %s is not a git checkout\n' "$SHELL_UTILS_HOME" >&2
+    exit 1
+}
+
+# Forks are legitimate: only warn when origin is not the expected repo,
+# and let SHELL_UTILS_REPO declare the fork explicitly.
+origin_url="$(git -C "$SHELL_UTILS_HOME" remote get-url origin 2>/dev/null || true)"
+case "$origin_url" in
+    *"$EXPECTED_REPO"*) ;;
+    *) printf 'shell-utils-update: note: origin is %s (expected %s)\n' \
+           "${origin_url:-<none>}" "$EXPECTED_REPO" >&2 ;;
 esac
 
-# ---------------------------------------------------------------------------
-# Connectivity check.
-# ---------------------------------------------------------------------------
+branch="$(git -C "$SHELL_UTILS_HOME" symbolic-ref --short HEAD 2>/dev/null || echo main)"
 
-if [ "$UPDATE_CHECK_INTERVAL" -lt "$SHORT_INTERVAL_THRESHOLD" ]; then
-    _net_timeout=3
-else
-    _net_timeout=10
-fi
-
-if ! GIT_TERMINAL_PROMPT=0 timeout -k 1s "${_net_timeout}s" \
-        git ls-remote "https://github.com/$GITHUB_REPO.git" HEAD &>/dev/null; then
-    log_message "${MESSAGES[error_no_internet]}"
+if ! git -C "$SHELL_UTILS_HOME" fetch --quiet origin "$branch" 2>/dev/null; then
+    printf 'shell-utils-update: could not reach origin (offline?)\n' >&2
     exit 1
 fi
+printf '%s\n' "$now" > "$LAST_CHECK_FILE"
 
-# ---------------------------------------------------------------------------
-# Repository integrity: must be a Git repo and 'origin' must be official.
-# Runs BEFORE any destructive operation, so a tampered origin can never be
-# used to pull arbitrary content over the framework.
-# ---------------------------------------------------------------------------
-if ! verify_repository_integrity; then
+local_head="$(git -C "$SHELL_UTILS_HOME" rev-parse HEAD)"
+remote_head="$(git -C "$SHELL_UTILS_HOME" rev-parse "origin/$branch" 2>/dev/null || echo "$local_head")"
+
+if [[ "$local_head" == "$remote_head" ]]; then
+    [[ "$mode" == "auto" ]] || printf 'shell_utils is up to date (%s)\n' "${local_head:0:8}"
+    exit 0
+fi
+
+behind="$(git -C "$SHELL_UTILS_HOME" rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo '?')"
+printf 'shell_utils update available: %s commit(s) behind origin/%s\n' "$behind" "$branch"
+
+if [[ "$mode" == "check" ]]; then
     exit 1
 fi
-
-# ---------------------------------------------------------------------------
-# Index health check + auto repair (the '0x706f0000' fix).
-# ---------------------------------------------------------------------------
-if ! repair_index_if_needed; then
-    log_message "${MESSAGES[was_an_error]}"
-    exit 1
+if [[ "$mode" == "auto" && "$auto_update" != "1" ]]; then
+    exit 0
 fi
 
-# ---------------------------------------------------------------------------
-# Concurrent-run lock (5-minute window).
-# ---------------------------------------------------------------------------
-if [ -f "$UPDATE_LOCK_FILE" ]; then
-    if stat_output=$(stat -c %Y "$UPDATE_LOCK_FILE" 2>/dev/null); then
-        lock_time=$stat_output
-        current_time=$(date +%s)
-        time_diff=$((current_time - lock_time))
-        if [ "$time_diff" -lt 300 ]; then
-            exit 0
-        fi
-    else
-        # If stat fails, the file may have been removed; continue normally.
-        rm -f "$UPDATE_LOCK_FILE" 2>/dev/null || true
+# Preserve local modifications as a patch before resetting.
+if ! git -C "$SHELL_UTILS_HOME" diff --quiet || \
+   ! git -C "$SHELL_UTILS_HOME" diff --cached --quiet; then
+    mkdir -p "$BACKUP_DIR"
+    patch_file="$BACKUP_DIR/pre-update-$(date +%Y%m%d%H%M%S).patch"
+    git -C "$SHELL_UTILS_HOME" diff HEAD > "$patch_file"
+    printf 'shell-utils-update: local changes saved to %s\n' "$patch_file"
+fi
+
+if git -C "$SHELL_UTILS_HOME" reset --hard --quiet "origin/$branch"; then
+    printf 'shell_utils updated to %s\n' "${remote_head:0:8}"
+    # Post-update hook: absolute path inside the framework config dir,
+    # only if the user created it deliberately. Never ./post_update.sh.
+    post_hook="$CONFIG_DIR/post_update.sh"
+    if [[ -x "$post_hook" ]]; then
+        "$post_hook" || printf 'shell-utils-update: post_update.sh failed\n' >&2
     fi
+    exit 0
 fi
-
-rm -f "$UPDATE_LOCK_FILE"
-touch "$UPDATE_LOCK_FILE"
-trap 'rm -f "$UPDATE_LOCK_FILE"' EXIT
-
-# ---------------------------------------------------------------------------
-# Respect the last-check timestamp.
-# ---------------------------------------------------------------------------
-if [ -f "$LAST_UPDATE_FILE" ]; then
-    LAST_UPDATE=$(cat "$LAST_UPDATE_FILE")
-    NOW=$(date +%s)
-    if [ $((NOW - LAST_UPDATE)) -lt "$UPDATE_CHECK_INTERVAL" ]; then
-        exit 0
-    fi
-fi
-
-# ---------------------------------------------------------------------------
-# Main update flow.
-# ---------------------------------------------------------------------------
-if ! check_update; then
-    log_message "${MESSAGES[was_an_error]}"
-    exit 1
-fi
-
-if [ "$_SU_LOCAL_HASH" != "$_SU_REMOTE_HASH" ]; then
-    log_message "${MESSAGES[updates_found]}"
-
-    # Re-verify integrity right before the destructive step, shrinking the
-    # window between the check and the reset.
-    if ! verify_repository_integrity; then
-        exit 1
-    fi
-
-    if perform_update; then
-        log_message "${MESSAGES[update_success]}"
-    else
-        log_message "${MESSAGES[update_error]}"
-        exit 1
-    fi
-fi
-
-# Record last successful check.
-date +%s >| "$LAST_UPDATE_FILE"
+printf 'shell-utils-update: update failed; tree left as-is\n' >&2
+exit 1

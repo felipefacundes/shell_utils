@@ -1,87 +1,73 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
+# png2godotpng — optimise PNGs for Godot via an AVIF round-trip.
+# Usage: png2godotpng [--yes] [--dry-run] [DIR]
+# Originals are backed up with their directory structure preserved and
+# restored from the CORRECT path on any failure (the old restore path
+# duplicated the subdirectory, so the backup never saved anyone).
+# Nothing is deleted before its replacement exists and is non-empty.
+# License: GPLv3 · Credits: Felipe Facundes
+set -uo pipefail
 
-: <<'DOCUMENTATION'
-Optimize PNGs for Godot Engine using AVIF as intermediate step
-DOCUMENTATION
-
-shopt -s globstar
-
-readonly BACKUP_DIR="png_backup_$(date +%Y%m%d_%H%M%S)"
-mkdir -p "$BACKUP_DIR"
-
-processed=0
-error=false
-errors=0
-
-for file in **/*.png; do
-    [[ -f "$file" ]] || continue
-    
-	error=false  # Reset error status for each file
-    echo "Processing: $file"
-    
-    # Secure backup with directory structure preserved
-    backup_path="$BACKUP_DIR/$(dirname "$file")"
-    [[ ! -d "$backup_path" ]] && mkdir -p "$backup_path"
-    cp -f "$file" "${backup_path}/"
-    
-    # Temporary AVIF filename
-    avif_file="${file%.*}.avif"
-    
-	# Create a temporary file
-	temp_file="${file%.*}.tmp.png"
-
-    # Step 1: Convert PNG to AVIF (high quality lossless compression)
-    if magick "$file" "$avif_file"; then
-        
-        echo -e "\n✅ AVIF conversion successful\n"
-		[[ -f "$file" ]] && rm -f "$file"
-        
-	else
-		echo "❌ PNG → AVIF conversion failed: $file"
-        ((errors++))
-		error=true
-	fi
-        
-	# Step 2: Convert AVIF back to PNG with optimizations
-    if ! "$error" && magick "$avif_file" \
-		-strip \
-		-colors 1000 \
-		-define png:compression-level=9 \
-		-define png:compression-filter=5 \
-		-define png:compression-strategy=4 \
-		-define png:exclude-chunk=all \
-		"$temp_file"; then
-            
-		echo -e "✅ AVIF → PNG conversion successful\n"
-
-	else
-		echo "❌ AVIF → PNG conversion failed: $file"
-		((errors++))
-		error=true
-	fi
-
-	# Step 3: Final optimization with optipng
-	if ! "$error" && optipng -o7 -nc -out "$file" "$temp_file"; then
-		echo -e "✅ $file successfully optimized via AVIF\n"
-		((processed++))
-	else
-		echo "❌ optipng failed: $file"
-		((errors++))
-		error=true
-	fi
-	
-	# Cleanup temporary files
-	[[ -f "$temp_file" ]] && rm -f "$temp_file"
-            
-	# Remove temporary AVIF file
-	[[ -f "$avif_file" ]] && rm -f "$avif_file"
-
-	# Restore from backup
-	[[ "$error" == true ]] && cp -f "$backup_path/$file" "$file"
-        
+assume_yes=0 dry_run=0 dir="."
+for arg in "$@"; do
+    case "$arg" in
+        --yes|-y) assume_yes=1 ;;
+        --dry-run) dry_run=1 ;;
+        -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*) echo "png2godotpng: unknown option: $arg" >&2; exit 2 ;;
+        *) dir="$arg" ;;
+    esac
+done
+[[ -d "$dir" ]] || { echo "png2godotpng: not a directory: $dir" >&2; exit 1; }
+for tool in magick optipng; do
+    command -v "$tool" >/dev/null || {
+        echo "png2godotpng: $tool not found" >&2; exit 1; }
 done
 
+mapfile -d '' files < <(find "$dir" -type f -iname '*.png' -print0 | sort -z)
+echo "png2godotpng: ${#files[@]} PNG(s) under $dir"
+[[ ${#files[@]} -eq 0 ]] && exit 0
+if [[ "$dry_run" == 1 ]]; then
+    printf 'dry-run: would optimise %s\n' "${files[@]}"
+    exit 0
+fi
+if [[ "$assume_yes" != 1 ]]; then
+    read -r -p 'Optimise in place (with backup)? [y/N] ' reply
+    [[ "$reply" == [yYsS]* ]] || { echo 'aborted'; exit 1; }
+fi
+
+backup_dir="$dir/png_backup_$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$backup_dir"
+processed=0 errors=0
+for file in "${files[@]}"; do
+    rel="${file#"$dir"/}"
+    backup_file="$backup_dir/$rel"
+    mkdir -p "$(dirname "$backup_file")"
+    if ! cp -a "$file" "$backup_file"; then
+        echo "❌ backup failed, skipping: $file" >&2
+        errors=$((errors + 1))
+        continue
+    fi
+    tmp_avif="$(mktemp --suffix=.avif)"
+    tmp_png="$(mktemp --suffix=.png)"
+    if magick "$file" "$tmp_avif" \
+        && magick "$tmp_avif" -strip -colors 1000 \
+            -define png:compression-level=9 \
+            -define png:compression-filter=5 \
+            -define png:compression-strategy=4 \
+            -define png:exclude-chunk=all "$tmp_png" \
+        && optipng -o7 -nc -out "$tmp_png.optimised" "$tmp_png" >/dev/null 2>&1 \
+        && [[ -s "$tmp_png.optimised" ]]; then
+        mv "$tmp_png.optimised" "$file"
+        echo "✅ $file"
+        processed=$((processed + 1))
+    else
+        echo "❌ failed, original restored: $file" >&2
+        cp -a "$backup_file" "$file"
+        errors=$((errors + 1))
+    fi
+    rm -f "$tmp_avif" "$tmp_png" "$tmp_png.optimised"
+done
 echo "Completed! Processed: $processed, Errors: $errors"
-echo "Backups in: $BACKUP_DIR"
+echo "Backups in: $backup_dir"
+[[ "$errors" -eq 0 ]]

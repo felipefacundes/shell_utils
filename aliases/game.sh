@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Function to forcefully kill wine processes
 alias kill_wine='~/.shell_utils/scripts/wine-helper -k'
 alias kwine='kill_wine'
@@ -19,5 +20,5 @@ alias game_performance_cpu='~/.shell_utils/scripts/wine-helper -p'
 alias performance_cpu='game_performance_cpu'
 
 # For PlayOnGit Project
-alias playongit_review='bash <(curl -s https://raw.githubusercontent.com/felipefacundes/PS/master/other_scripts/base/base_for_create_installation_script.sh)'
+alias playongit_review='~/.shell_utils/scripts/utils/remote-script https://raw.githubusercontent.com/felipefacundes/PS/master/other_scripts/base/base_for_create_installation_script.sh'
 alias playongit_create_new_script='playongit_review'

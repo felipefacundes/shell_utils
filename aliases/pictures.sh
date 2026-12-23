@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 #####################################################
 ################# Pictures / Photos #################
 alias resize_force='helps resize_force'

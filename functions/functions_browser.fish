@@ -1,4 +1,4 @@
-#!/usr/bin/env fish
+# Sourced file: no shebang, it is never executed directly.
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -230,6 +230,8 @@ function functions_browser
     end
     
     __cleanup
+    # Nested helpers leak into the global namespace; remove them.
+    functions -e __cleanup __fuzzy_match
 end
 
 ##################################################################################################################################

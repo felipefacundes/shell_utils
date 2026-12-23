@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias extract_file='~/.shell_utils/scripts/extract-files -f'
 alias recursive_extract='~/.shell_utils/scripts/extract-files -r'
 alias extract_file_recursively='recursive_extract'

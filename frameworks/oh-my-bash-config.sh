@@ -1,9 +1,10 @@
+# shellcheck shell=bash
 # Path to your oh-my-bash installation.
 export OSH="${HOME}"/.oh-my-bash
 
 # Set name of the theme to load. Optionally, if you set this to "random"
 # it'll load a random theme each time that oh-my-bash is loaded.
-OSH_THEME="$OMB_THEME"
+OSH_THEME="${OMB_THEME:-agnoster}"
 
 # Uncomment the following line to use case-sensitive completion.
 # CASE_SENSITIVE="true"
@@ -99,11 +100,23 @@ prompt_theme_agnoster() {
     prompt_context() {
         # Custom (Random emoji)
         emojis=("🔥" "👑" "😎" "🐵" "🚀" "💡" "🎉" "🔑" "🇧🇷" "" "🚦" "🌙" "😃" "░A░r░c░h░" "𝐀𝐫𝐜𝐡" "░▒▓ 𝔸𝕣𝕔𝕙 ▓▒░" "▀▄▀▄ Ａｒｃｈ ▄▀▄▀" "║▌║ 𝘼𝙧𝙘𝙝 ║▌║")
-        RAND_EMOJI_N=$(( $RANDOM % ${#emojis[@]} + 1))
+        # Arrays are 0-based: % count, never +1 (that skipped the
+        # first emoji and sometimes indexed past the end).
+        RAND_EMOJI_N=$((RANDOM % ${#emojis[@]}))
 
         # prompt_segment It's a built-in oh-my-bash aggnoster function ~/.oh-my-bash/themes/agnoster/agnoster.theme.sh
         prompt_segment black default "${emojis[$RAND_EMOJI_N]} "
     }
 }
 
-source "$OSH"/oh-my-bash.sh
+# The custom agnoster context only exists if we actually install it.
+if [[ "$OSH_THEME" == "agnoster" ]]; then
+    prompt_theme_agnoster
+fi
+
+if [[ -f "$OSH/oh-my-bash.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$OSH/oh-my-bash.sh"
+else
+    printf 'shell_utils: oh-my-bash not found at %s (skipping)\n' "$OSH" >&2
+fi

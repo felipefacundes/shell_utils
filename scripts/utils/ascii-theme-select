@@ -88,10 +88,20 @@ load_configuration() {
 fix_configuration() {
     # Automatic fixes as in your original code
     [[ "${list_index}" == "n" ]] && return 0
-    [[ "${list_index}" =~ ^[[:alpha:]]+$ ]] && sed -i "/^ASCII Theme Index = /cASCII Theme Index = 8" "${CONFIG_FILE}" && exit 0
-    [[ "${color_index}" =~ ^[[:alpha:]]+$ ]] && sed -i "/^ASCII Theme Color Index = /cASCII Theme Color Index = 41" "${CONFIG_FILE}"
-    [[ "${default_read}" =~ ^[[:alpha:]]+$ ]] && sed -i "/^READER = /cREADER = 0" "${CONFIG_FILE}"
-    [[ "${default_read}" -gt 2 ]] 2>/dev/null && sed -i "/^READER = /cREADER = 0" "${CONFIG_FILE}"
+    # Repair and continue: exiting here killed the theme display for
+    # that shell opening.
+    if [[ ! "${list_index}" =~ ^[0-9]+$ ]]; then
+        sed -i "/^ASCII Theme Index = /cASCII Theme Index = 8" "${CONFIG_FILE}"
+        list_index=8
+    fi
+    if [[ ! "${color_index}" =~ ^[0-9]+$ ]]; then
+        sed -i "/^ASCII Theme Color Index = /cASCII Theme Color Index = 41" "${CONFIG_FILE}"
+        color_index=41
+    fi
+    if [[ ! "${default_read}" =~ ^[0-2]$ ]]; then
+        sed -i "/^READER = /cREADER = 0" "${CONFIG_FILE}"
+        default_read=0
+    fi
     
     # If color_ansi is empty, alpha, or 0, set it to 0
     if [[ -z "${color_ansi}" ]] || [[ "${color_ansi}" =~ ^[[:alpha:]]+$ ]] || [[ "${color_ansi}" == "0" ]]; then
@@ -139,7 +149,7 @@ initialize() {
 check_dependencies() {
     # Always need less
     if ! command -v less &>/dev/null; then
-        clear -T "${TERM}"
+        clear 2>/dev/null || true
         echo -e "${shell_color_palette[bred]}Error: less is not installed. Please install less for this script to work.${shell_color_palette[color_off]}"
         exit 1
     fi
@@ -148,14 +158,14 @@ check_dependencies() {
     case "${default_read}" in
         2)
             if ! command -v lolcat &>/dev/null; then
-                clear -T "${TERM}"
+                clear 2>/dev/null || true
                 echo -e "${shell_color_palette[bred]}Error: lolcat is not installed. Please install lolcat for this script to work.${shell_color_palette[color_off]}"
                 exit 1
             fi
             ;;
         1)
             if ! command -v ccat &>/dev/null; then
-                clear -T "${TERM}"
+                clear 2>/dev/null || true
                 echo -e "${shell_color_palette[bred]}Error: ccat is not installed. Please install ccat for this script to work.${shell_color_palette[color_off]}"
                 exit 1
             fi
@@ -167,7 +177,7 @@ check_dependencies() {
 # DISPLAY FUNCTIONS
 # ============================================
 load_ascii_art_theme() {
-    clear -T "${TERM}"
+    clear 2>/dev/null || true
     load_configuration  # Update variables
     
     # If no theme configured, exit
@@ -232,7 +242,7 @@ calculate_list_lengths() {
     # Number of colors (your original method)
     local color_count=0
     for _ in "${shell_color_palette_index[@]}"; do
-        ((color_count++)) || true
+        color_count=$((color_count + 1)) || true
     done
     echo "${color_count}"
 }
@@ -253,7 +263,7 @@ print_theme_list() {
         echo "╚══════════════════════════════════════════════════════╝"
         cat "${ascii_theme_list[${number}]}"
         echo -e "\n═ ═════════════════ Finish Theme ═════════════════════ ═\n"
-        ((number++)) || true
+        number=$((number + 1)) || true
     done
 
     echo -e "\n${shell_color_palette[bred]}Enter 'q' to exit${shell_color_palette[color_off]}\n"
@@ -280,7 +290,7 @@ print_color_list() {
     
     local number=0
     for color_value in "${shell_color_palette_index[@]}"; do
-        ((number++)) || true
+        number=$((number + 1)) || true
         if [[ "${number}" -ge "${start}" ]] && [[ "${number}" -le "${end}" ]]; then
             if [[ "${type}" == "background" ]]; then
                 echo -e "${number})    ${color_value}Background example${shell_color_palette[color_off]}"
@@ -300,7 +310,7 @@ interactive_theme_selection() {
     local theme_count; theme_count=$(calculate_list_lengths | head -1)
     
     while true; do
-        clear -T "${TERM}"
+        clear 2>/dev/null || true
         print_theme_list | less -Ri
         
         echo -e "\n${shell_color_palette[byellow]}Choose an ASCII theme from 0 to ${theme_count} or 'n' for none:${shell_color_palette[color_off]}\n"
@@ -313,7 +323,7 @@ interactive_theme_selection() {
                     display_current_theme
                     break
                 else
-                    clear -T "${TERM}"
+                    clear 2>/dev/null || true
                     echo -e "${shell_color_palette[bred]}\"${choice}\" is an invalid choice! Enter a number from 0 to ${theme_count} or 'n' for none!${shell_color_palette[color_off]}"
                     sleep 2
                     clear
@@ -321,7 +331,7 @@ interactive_theme_selection() {
                 ;;
             n|N)
                 sed -i "/^ASCII Theme Index = /cASCII Theme Index = n" "${CONFIG_FILE}"
-                clear -T "${TERM}"
+                clear 2>/dev/null || true
                 echo -e "${shell_color_palette[bgreen]}Theme disabled${shell_color_palette[color_off]}"
                 break
                 ;;
@@ -329,7 +339,7 @@ interactive_theme_selection() {
                 break
                 ;;
             *)
-                clear -T "${TERM}"
+                clear 2>/dev/null || true
                 echo -e "${shell_color_palette[bred]}Invalid option!${shell_color_palette[color_off]}"
                 sleep 2
                 ;;
@@ -353,7 +363,7 @@ interactive_color_selection() {
     fi
     
     while true; do
-        clear -T "${TERM}"
+        clear 2>/dev/null || true
         print_color_list "${type}" "${start}" "${end}" | less -R
         
         echo -e "\n${shell_color_palette[byellow]}${prompt} (${start}-${end}):${shell_color_palette[color_off]}\n"
@@ -370,7 +380,7 @@ interactive_color_selection() {
                     display_current_theme
                     break
                 else
-                    clear -T "${TERM}"
+                    clear 2>/dev/null || true
                     echo -e "${shell_color_palette[bred]}Invalid number! Choose between ${start} and ${end}.${shell_color_palette[color_off]}"
                     sleep 2
                     clear
@@ -380,7 +390,7 @@ interactive_color_selection() {
                 break
                 ;;
             *)
-                clear -T "${TERM}"
+                clear 2>/dev/null || true
                 echo -e "${shell_color_palette[bred]}Invalid option!${shell_color_palette[color_off]}"
                 sleep 2
                 ;;
@@ -390,7 +400,7 @@ interactive_color_selection() {
 
 interactive_reader_selection() {
     while true; do
-        clear -T "${TERM}"
+        clear 2>/dev/null || true
         echo -e "${shell_color_palette[byellow]}Choose display method:${shell_color_palette[color_off]}"
         echo -e "\n0) less - Basic colors"
         echo "1) ccat - Syntax highlighting"
@@ -408,7 +418,7 @@ interactive_reader_selection() {
                 break
                 ;;
             *)
-                clear -T "${TERM}"
+                clear 2>/dev/null || true
                 echo -e "${shell_color_palette[bred]}Invalid option! Enter 0, 1, or 2.${shell_color_palette[color_off]}"
                 sleep 2
                 ;;
@@ -442,7 +452,7 @@ change_reader() {
 # FUNCTION TO SHOW ANSI EXAMPLE
 # ============================================
 show_ansi_example() {
-    clear -T "${TERM}"
+    clear 2>/dev/null || true
     echo -e "${shell_color_palette[bcyan]}=== How to set custom ANSI color ===${shell_color_palette[color_off]}\n"
     echo "Edit the file: ${CONFIG_FILE}"
     echo
@@ -486,7 +496,7 @@ handle_theme() {
         interactive_theme_selection
     elif [[ "${secondary_argument}" == "n" ]]; then
         sed -i "/^ASCII Theme Index = /cASCII Theme Index = n" "${CONFIG_FILE}"
-        clear -T "${TERM}"
+        clear 2>/dev/null || true
     elif [[ "${secondary_argument}" =~ ^[0-9]+$ ]] && \
          [[ "${secondary_argument}" -le "${theme_count}" ]] 2>/dev/null; then
         sed -i "/^ASCII Theme Index = /cASCII Theme Index = ${secondary_argument}" "${CONFIG_FILE}"
@@ -551,7 +561,7 @@ handle_reader() {
 }
 
 show_help() {
-    clear -T "${TERM}"
+    clear 2>/dev/null || true
     cat <<EOF | { echo -e "$(cat)"; }
 ${shell_color_palette[bblack_on_cyan]}=== ASCII Theme Manager ===${shell_color_palette[color_off]}
 
@@ -617,7 +627,7 @@ main() {
     if [[ -n "${secondary_argument}" ]] && \
        [[ "${secondary_argument}" != "n" ]] && \
        [[ "${secondary_argument}" =~ ^[[:alpha:]]+$ ]]; then
-        clear -T "${TERM}"
+        clear 2>/dev/null || true
         echo -e "${shell_color_palette[bred]}\"${secondary_argument}\" is an invalid option! Use only numbers or 'n' for no theme.${shell_color_palette[color_off]}"
         echo -e "${shell_color_palette[byellow]}Example: ${0##*/} theme n${shell_color_palette[color_off]}"
         sleep 2

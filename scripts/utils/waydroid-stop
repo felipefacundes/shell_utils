@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
-
-if mount | grep Public/Android >/dev/null; then 
-	sudo umount -R ~/Public/Android || { echo "Close the terminal or file manager open in ~/Public/Android" && exit 1; }
+# waydroid-stop — stop the Waydroid session and container.
+# Usage: waydroid-stop [--dry-run]
+# License: GPLv3 · Credits: Felipe Facundes
+set -uo pipefail
+case "${1:-}" in
+    -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --dry-run) echo 'dry-run: umount ~/Public/Android (if mounted); stop waydroid session/container/service'; exit 0 ;;
+    "") ;;
+    *) echo "waydroid-stop: unknown option: $1" >&2; exit 2 ;;
+esac
+if mountpoint -q "$HOME/Public/Android" 2>/dev/null; then
+    sudo umount -R "$HOME/Public/Android" || {
+        echo 'Close the terminal or file manager open in ~/Public/Android' >&2
+        exit 1
+    }
 fi
-sudo systemctl stop waydroid-container.service
-sudo waydroid session stop && sudo waydroid container stop
+# Each step runs even if the previous one failed: a half-stopped
+# Waydroid is worse than a redundant stop.
+sudo waydroid session stop || true
+sudo waydroid container stop || true
+sudo systemctl stop waydroid-container.service || true

@@ -1,26 +1,20 @@
 #!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
-
-# Associative array for bilingual messages
-declare -A MESSAGES
-
-# Detect language
-if [[ "${LANG,,}" =~ pt_ ]]; then
-    MESSAGES=(
-        ["clean_ram"]="Limpando RAM..."
-        ["clean_ram_done"]="Memória RAM liberada"
-    )
-else
-    MESSAGES=(
-        ["clean_ram"]="Cleaning RAM..."
-        ["clean_ram_done"]="RAM memory cleared"
-    )
-fi
-
-clear
+# ram-cleaner — drop kernel page/inode/dentry caches (vm.drop_caches=3).
+# Honest note: this rarely helps performance; Linux uses free RAM as
+# cache on purpose and reclaims it under pressure. It mainly makes
+# `free` look prettier, at the cost of re-reading everything from disk.
+# Usage: ram-cleaner [--yes] [--dry-run]
+# License: GPLv3 · Credits: Felipe Facundes
+set -euo pipefail
+case "${1:-}" in
+    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --dry-run) free -h; echo 'dry-run: sync && sudo sysctl -w vm.drop_caches=3'; exit 0 ;;
+    --yes|-y) ;;
+    "") free -h
+        read -r -p 'Drop all kernel caches? [y/N] ' reply
+        [[ "$reply" == [yYsS]* ]] || { echo 'aborted'; exit 1; } ;;
+    *) echo "ram-cleaner: unknown option: $1" >&2; exit 2 ;;
+esac
+sync
+sudo sysctl -w vm.drop_caches=3
 free -h
-echo -e "\n${MESSAGES["clean_ram"]}\n"
-sync && sudo sysctl -w vm.drop_caches=3 # All caches (pages + inodes + dentries)
-free -h
-echo -e "\n${MESSAGES["clean_ram_done"]}"

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Função para verificar a versão do kernel instalado
 alias kernel_initiated_version='~/.shell_utils/scripts/kernel-check -i'
 

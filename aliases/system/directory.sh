@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias md5sum_dir='~/.shell_utils/scripts/md5sum-directory'
 alias dir_md5sum='md5sum_dir'
 alias directory_md5sum='md5sum_dir'

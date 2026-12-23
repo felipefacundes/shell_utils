@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 import time
 import subprocess
-import os
 import random
-import sys
 
 touch_file = "/tmp/keepalive"
 

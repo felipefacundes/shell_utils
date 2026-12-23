@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias calc='~/.shell_utils/scripts/math'
 alias calculator='~/.shell_utils/scripts/math'
 alias calculate='~/.shell_utils/scripts/math'

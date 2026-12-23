@@ -166,74 +166,6 @@ _docker_manager() {
     fi
 }
 
-# Function to complete Docker images (used internally)
-__docker_manager_complete_images() {
-    local cur="$1"
-    local images=$(docker images --format "{{.Repository}}:{{.Tag}}" 2>/dev/null | grep -v '<none>' | sort -u)
-    COMPREPLY=($(compgen -W "$images" -- "$cur"))
-}
-
-# Function to complete containers (used internally)
-__docker_manager_complete_containers() {
-    local cur="$1"
-    local state="$2"  # all, running, stopped
-    
-    case "$state" in
-        running)
-            local containers=$(docker ps --format "{{.Names}}" 2>/dev/null)
-            ;;
-        stopped)
-            local containers=$(docker ps -a --filter "status=exited" --format "{{.Names}}" 2>/dev/null)
-            ;;
-        all|*)
-            local containers=$(docker ps -a --format "{{.Names}}" 2>/dev/null)
-            ;;
-    esac
-    
-    COMPREPLY=($(compgen -W "$containers" -- "$cur"))
-}
-
-# Function to complete Docker networks
-__docker_manager_complete_networks() {
-    local cur="$1"
-    local networks=$(docker network ls --format "{{.Name}}" 2>/dev/null)
-    COMPREPLY=($(compgen -W "$networks" -- "$cur"))
-}
-
-# Function to complete Docker volumes
-__docker_manager_complete_volumes() {
-    local cur="$1"
-    local volumes=$(docker volume ls --format "{{.Name}}" 2>/dev/null)
-    COMPREPLY=($(compgen -W "$volumes" -- "$cur"))
-}
-
-# Function to suggest image tags
-__docker_manager_complete_image_tags() {
-    local cur="$1"
-    local image_name="$2"
-    
-    if [[ -n "$image_name" ]]; then
-        local tags=$(docker images --format "{{.Tag}}" "$image_name" 2>/dev/null | sort -u)
-        COMPREPLY=($(compgen -W "$tags" -- "$cur"))
-    fi
-}
-
-# Function to suggest popular Docker commands
-__docker_manager_complete_docker_commands() {
-    local cur="$1"
-    local docker_cmds="build push pull login logout tag save load import export \
-                      cp diff commit kill pause unpause wait events update \
-                      swarm node service stack config secret"
-    COMPREPLY=($(compgen -W "$docker_cmds" -- "$cur"))
-}
-
-# Function to suggest available shells
-__docker_manager_complete_shells() {
-    local cur="$1"
-    local shells="bash sh zsh fish dash ksh tcsh csh"
-    COMPREPLY=($(compgen -W "$shells" -- "$cur"))
-}
-
 # Registers completion for docker-manager
 complete -F _docker_manager docker-manager
 
@@ -289,42 +221,15 @@ _docker_manager_help() {
 # Adds shortcut to show help
 alias dm-help='_docker_manager_help'
 
-# Configuration to show suggestions in real time
-if [[ $- == *i* ]]; then
-    # Interactive mode
+# Readline behaviour is the user's business: a completion file must
+# not rebind TAB globally. Opt in explicitly if you want it:
+#   export SHELL_UTILS_DOCKER_BIND=1
+if [[ $- == *i* && "${SHELL_UTILS_DOCKER_BIND:-}" == "1" ]]; then
     bind 'set show-all-if-ambiguous on'
     bind 'set completion-ignore-case on'
     bind 'TAB:menu-complete'
 fi
 
-# Function to generate completion cache (optional)
-_docker_manager_cache() {
-    local cache_file="${HOME}/.docker-manager-completion-cache"
-    local cache_age=300  # 5 minutes
-    
-    if [[ -f "$cache_file" ]]; then
-        local now=$(date +%s)
-        local file_age=$(stat -c %Y "$cache_file" 2>/dev/null || stat -f %m "$cache_file")
-        
-        if (( now - file_age < cache_age )); then
-            source "$cache_file"
-            return
-        fi
-    fi
-    
-    # Generates cache
-    {
-        echo "DOCKER_MANAGER_CONTAINERS=($(docker ps -a --format '"{{.Names}}"' 2>/dev/null))"
-        echo "DOCKER_MANAGER_IMAGES=($(docker images --format '"{{.Repository}}:{{.Tag}}"' 2>/dev/null | grep -v '<none>'))"
-        echo "DOCKER_MANAGER_NETWORKS=($(docker network ls --format '"{{.Name}}"'))"
-        echo "DOCKER_MANAGER_VOLUMES=($(docker volume ls --format '"{{.Name}}"'))"
-    } > "$cache_file"
-}
-
-# Updates cache in background (if supported)
-if command -v bg &>/dev/null; then
-    (_docker_manager_cache &) 2>/dev/null
-fi
 
 # Initialization message (optional)
 # if [[ $- == *i* ]]; then

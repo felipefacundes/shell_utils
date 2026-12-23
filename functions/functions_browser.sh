@@ -1,4 +1,5 @@
-#!/usr/bin/env bash
+# shellcheck shell=bash
+# Sourced file (bash+zsh): no shebang, it is never executed directly.
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -12,7 +13,9 @@
 
 # Main entry point - the only global function exposed
 functions_browser() {
-    DEBUG_LOG="/tmp/functions_browser_debug.log"
+    # Debug log only on request; a fixed /tmp path written on every run
+    # is a symlink-attack invitation and pure noise.
+    local DEBUG_LOG="${SHELL_UTILS_DEBUG_LOG:-/dev/null}"
     echo "=== Debug start: $(date) ===" > "$DEBUG_LOG"
     
     local SHELL_TYPE
@@ -53,7 +56,10 @@ functions_browser() {
         EXIT_FLAG=true
     }
 
-    # Trap just sets the flag - doesn't try to return
+    # Trap just sets the flag; the user's own traps are saved and
+    # restored afterwards instead of being silently deleted.
+    local _saved_traps
+    _saved_traps="$(trap -p SIGINT SIGTERM)"
     trap '__cleanup;' SIGINT SIGTERM
 
     __get_functions() {
@@ -86,6 +92,7 @@ functions_browser() {
         local p="$1" s="$2"
         [[ -z "$s" ]] && return 1
         if [[ "$SHELL_TYPE" == "zsh" ]]; then
+            # shellcheck disable=SC2296 # zsh-only branch
             [[ "${s:l}" == *"${p:l}"* ]]
         else
             [[ "${s,,}" == *"${p,,}"* ]]
@@ -94,6 +101,7 @@ functions_browser() {
 
     local all_funcs
     if [[ "$SHELL_TYPE" == "zsh" ]]; then
+        # shellcheck disable=SC2296,SC1087 # zsh-only branch
         all_funcs=("${(@f)$(__get_functions)}")
         all_funcs=(${all_funcs:#})
         setopt localoptions ksharrays 2>/dev/null || true
@@ -162,7 +170,11 @@ functions_browser() {
         fi
         
         local key=""
-        read -r -k 1 key 2>/dev/null || read -r -n 1 key
+        if [[ "$SHELL_TYPE" == "zsh" ]]; then
+            read -r -k 1 key
+        else
+            read -r -n 1 key
+        fi
         
         # Check exit flag after reading (in case Ctrl+C interrupted the read)
         if $EXIT_FLAG; then
@@ -172,18 +184,22 @@ functions_browser() {
         case "$key" in
             $'\x1b')
                 local k2=""
-                read -r -k 2 -t 0.001 k2 2>/dev/null || read -r -n 2 -t 0.001 k2
+                if [[ "$SHELL_TYPE" == "zsh" ]]; then
+                    read -r -k 2 -t 0.001 k2
+                else
+                    read -r -n 2 -t 0.001 k2
+                fi
                 
                 case "$k2" in
                     '[A')
                         if [[ $sel -gt 0 ]]; then
-                            ((sel--))
+                            sel=$((sel - 1))
                             __draw
                         fi
                         ;;
                     '[B')
                         if [[ $sel -lt $((total - 1)) ]]; then
-                            ((sel++))
+                            sel=$((sel + 1))
                             __draw
                         fi
                         ;;
@@ -239,6 +255,9 @@ functions_browser() {
 
     stty sane
     trap - SIGINT SIGTERM
+    [[ -n "$_saved_traps" ]] && eval "$_saved_traps"
+    # Nested helpers leak into the global namespace in shell; remove them.
+    unset -f __cleanup __get_functions __get_def __hl __fuzzy __draw
     echo "=== Debug end: $(date) ===" >> "$DEBUG_LOG"
 }
 
@@ -251,14 +270,14 @@ functions_browser() {
 
 # Usage example:
 
-# source ~/.shell_utils/scripts/functions-browser && functions_browser
+# source ~/.shell_utils/functions/functions_browser.sh && functions_browser
 
 # Or define a function in your bashrc or zshrc:
 
 # functions_browser() {
 #     if [[ -z "$_FZF_FUNCTIONS_BROWSER" ]]; then
 #         # shellcheck source=/dev/null
-#         source ~/.shell_utils/scripts/functions-browser && functions_browser
+#         source ~/.shell_utils/functions/functions_browser.sh && functions_browser
 #         export _FZF_FUNCTIONS_BROWSER=true
 #         return 0
 #     fi
@@ -383,8 +402,10 @@ fsel() {
     
     # Detect shell and dump functions
     if [[ -n "$ZSH_VERSION" ]]; then
+        # shellcheck disable=SC2296,SC1087 # zsh-only branch
         for func in ${(ok)functions}; do
             echo "###FUNC:$func"
+            # shellcheck disable=SC1087 # zsh-only branch
             print -r -- "$functions[$func]"
             echo "###END:$func"
         done | tee "$tmpfile" >/dev/null
@@ -419,6 +440,7 @@ fsel() {
         eval "$selected"
     else
         if [[ -n "$ZSH_VERSION" ]]; then
+            # shellcheck disable=SC1087 # zsh-only branch
             print -r -- "$functions[$selected]"
         else
             declare -f "$selected"

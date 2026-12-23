@@ -1,2 +1,26 @@
 #!/usr/bin/env bash
-lowriter --headless --convert-to pdf:writer_pdf_Export "$1"
+# odt2pdf — convert documents to PDF with LibreOffice headless.
+# Usage: odt2pdf [--outdir DIR] FILE...
+# Uses the real soffice binary directly (the old version called the
+# lowriter wrapper, inheriting its 120s sleep and log file).
+# License: GPLv3 · Credits: Felipe Facundes
+set -euo pipefail
+outdir="."
+files=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --outdir) outdir="${2:-}"; shift 2 ;;
+        -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*) echo "odt2pdf: unknown option: $1" >&2; exit 2 ;;
+        *) files+=("$1"); shift ;;
+    esac
+done
+[[ ${#files[@]} -gt 0 ]] || { echo "Usage: ${0##*/} [--outdir DIR] FILE..." >&2; exit 2; }
+soffice_bin="$(command -v soffice || command -v libreoffice || true)"
+[[ -n "$soffice_bin" ]] || { echo 'odt2pdf: soffice/libreoffice not found' >&2; exit 1; }
+for file in "${files[@]}"; do
+    [[ -f "$file" ]] || { echo "odt2pdf: not a file: $file" >&2; exit 1; }
+    pdf="$outdir/$(basename "${file%.*}").pdf"
+    [[ -e "$pdf" ]] && echo "odt2pdf: overwriting $pdf" >&2
+done
+exec "$soffice_bin" --headless --convert-to pdf --outdir "$outdir" "${files[@]}"

@@ -3,8 +3,40 @@
 # Credits: Felipe Facundes
 
 ############################################################################
+
+# Safe word expansion for completion: expands a leading ~ and $VAR /
+# ${VAR} references by lookup only. The old implementation used
+# `eval echo "$word"`, so pressing TAB on a word containing $(command)
+# EXECUTED the command. Nothing here is ever evaluated.
+_fzf_complete_expand() {
+    local word="$1"
+    case "$word" in
+        "~") word="$HOME" ;;
+        "~/"*) word="$HOME/${word#\~/}" ;;
+    esac
+    local guard=0
+    while [[ "$word" == *'$'* && $guard -lt 8 ]]; do
+        guard=$((guard + 1))
+        local before="${word%%\$*}" rest="${word#*\$}"
+        local name="" after=""
+        if [[ "$rest" == '{'* ]]; then
+            name="${rest#\{}"; name="${name%%\}*}"
+            after="${rest#*\}}"
+            [[ "$after" == "$rest" ]] && break
+        else
+            name="$(printf '%s' "$rest" | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\).*/\1/p')"
+            [[ -n "$name" ]] || break
+            after="${rest#"$name"}"
+        fi
+        local value=""
+        [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && value="${!name:-}"
+        word="${before}${value}${after}"
+    done
+    printf '%s' "$word"
+}
+
 if ! command -v fzf &>/dev/null; then
-    return
+    return 0 2>/dev/null || exit 0
 fi
 
 # _fzf_bash() {
@@ -17,10 +49,7 @@ fi
 #     return 0
 # }
 
-# Ctrl+A: Complete anything with fzf (FZF dominates, uses native completions as data source)
-_fzf_complete_all_dbg() {
-    echo "[$(date +%H:%M:%S.%3N)] $*" | tee -a /tmp/fzf_complete_debug.log &>/dev/null
-}
+
 
 # Ctrl+A: Complete anything with fzf (FZF dominates, uses native completions as data source)
 _fzf_complete_all() {
@@ -146,7 +175,7 @@ _fzf_complete_all() {
 
                 if [[ -n "$var_name" ]]; then
                     local var_value
-                    var_value=$(eval echo "\${$var_name}" 2>/dev/null)
+                    var_value="${!var_name:-}"
 
                     if [[ -n "$var_value" ]]; then
                         local before_dollar="${last_word%\$\{*}"
@@ -228,7 +257,7 @@ _fzf_complete_all() {
         if [[ "$after_last_dollar" == */* ]]; then
             local clean_word_var="${last_word//\\ / }"
             local expanded_var
-            expanded_var=$(eval echo "$clean_word_var" 2>/dev/null)
+            expanded_var=$(_fzf_complete_expand "$clean_word_var")
 
             [[ -z "$expanded_var" ]] && return 1
 
@@ -328,25 +357,14 @@ _fzf_complete_all() {
     # Escaped characters like "\(" become "(" so we can match real filenames.
     local clean_word="${search_word//\\/}"
 
-    # Build an eval-safe version of the word:
-    # - In quote mode, use printf '%q' to escape all special chars for eval.
-    # - In unquoted mode, just escape "!" to prevent bash history expansion.
-    # This is needed because eval uses spaces as argument separators.
-    local eval_safe_word
-    if [[ -n "$quote_char" ]]; then
-        eval_safe_word=$(printf '%q' "$clean_word")
-    else
-        eval_safe_word="${clean_word//!/\\!}"
-    fi
-
-    # Try to expand tilde (~) and variables via eval.
+    # Expansion is lookup-only (_fzf_complete_expand); never eval.
     # If that fails or produces nothing useful, fall back to compgen -f.
     # expanded_word_for_test is used ONLY to check if the path exists.
     local expanded_word_for_test=""
     if [[ -n "$clean_word" ]]; then
-        expanded_word_for_test=$(eval echo "$eval_safe_word" 2>/dev/null)
+        expanded_word_for_test=$(_fzf_complete_expand "$clean_word")
 
-        if [[ -z "$expanded_word_for_test" || "$expanded_word_for_test" == "$eval_safe_word" || ! -e "$expanded_word_for_test" ]]; then
+        if [[ -z "$expanded_word_for_test" || "$expanded_word_for_test" == "$clean_word" || ! -e "$expanded_word_for_test" ]]; then
             local compgen_result
             compgen_result=$(compgen -f -- "$clean_word" 2>/dev/null | head -1)
             if [[ -n "$compgen_result" ]]; then
@@ -425,7 +443,7 @@ _fzf_complete_all() {
                                 # Example: ~/Documents/pdf → valid_dir=~/Documents, search_term=pdf
                                 # Example: ~/Projects/Godot4/Scripts/gd → valid_dir=.../Scripts, search_term=gd
                                 local expanded_full
-                                expanded_full=$(eval echo "$eval_safe_word" 2>/dev/null)
+                                expanded_full=$(_fzf_complete_expand "$clean_word")
                                 [[ -z "$expanded_full" ]] && expanded_full="$clean_word"
 
                                 valid_dir="$expanded_full"
@@ -516,7 +534,7 @@ _fzf_complete_all() {
                 # - awk for short options (-X), grep -oP for long options (--long)
                 # - Combines everything into a deduplicated array to avoid losses
                 if $is_arg_completion && [[ "$comp_func" == "_comp_complete_longopt" ]]; then
-                    local help_raw; help_raw=$("$clean_cmd" --help 2>/dev/null)
+                    local help_raw=""; [[ "${SHELL_UTILS_FZF_HELP:-}" == "1" ]] && help_raw=$("$clean_cmd" --help 2>/dev/null)
                     if [[ -n "$help_raw" ]]; then
                         # Strip ANSI escapes (colors/bold: ESC[...m) and OSC8 hyperlinks
                         local help_clean
@@ -570,7 +588,7 @@ _fzf_complete_all() {
     if [[ -n "$native_candidates" ]]; then
         # Filter out the current word if it's the only match.
         local filtered
-        filtered=$(printf '%s\n' "$native_candidates" | grep -v "^${last_word}$")
+        filtered=$(printf '%s\n' "$native_candidates" | grep -vxF -- "$last_word")
         [[ -z "$filtered" ]] && return 1
         candidates="$native_candidates"
     else
@@ -599,7 +617,7 @@ _fzf_complete_all() {
                     dir_to_list="."  # Empty word: list current directory
                 fi
                 if [[ "$dir_to_list" == ~* ]]; then
-                    dir_to_list=$(eval echo "$eval_safe_word" 2>/dev/null)
+                    dir_to_list=$(_fzf_complete_expand "$clean_word")
                 fi
 
                 if [[ -d "$dir_to_list" ]]; then
@@ -651,7 +669,7 @@ _fzf_complete_all() {
                 # prefix matching. This handles special characters better than
                 # compgen -f, which can choke on !, (, etc.
                 local prefix_for_ls
-                prefix_for_ls=$(eval echo "$eval_safe_word" 2>/dev/null)
+                prefix_for_ls=$(_fzf_complete_expand "$clean_word")
                 [[ -z "$prefix_for_ls" ]] && prefix_for_ls="$clean_word"
 
                 local path_dir

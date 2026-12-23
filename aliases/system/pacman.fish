@@ -17,7 +17,16 @@ if command -v pacman >/dev/null && test -d /var/cache/pacman/pkg/
     alias pacman_history_installed_today='last_update'
     alias pacman_history_installed_today2='last_update2'
 
-	alias autoremove='sudo pacman -Rcs $(pacman -Qtdq)'
+	function pacman_autoremove
+	    set -l orphans (pacman -Qtdq)
+	    if test (count $orphans) -eq 0
+	        echo 'pacman_autoremove: no orphan packages'
+	        return 0
+	    end
+	    echo "orphans: $orphans"
+	    sudo pacman -Rcs $orphans
+	end
+	alias autoremove='pacman_autoremove'
 
 	alias undevel_packages='sudo pacman -Rcs autoconf texinfo pkgconf patch make m4 groff flex binutils automake autoconf gcc'
 	alias devel_packages='sudo pacman -S autoconf texinfo pkgconf patch make m4 groff flex binutils automake autoconf gcc'

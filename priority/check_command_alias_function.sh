@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 alias check_com='~/.shell_utils/scripts/check-command'
 alias command_check='check_com'
 alias check_alias='check_com'

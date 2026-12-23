@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # USER
 if command -v codium &>/dev/null; then
     alias code='codium'

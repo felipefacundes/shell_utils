@@ -1,3 +1,9 @@
 #!/usr/bin/env bash
-
-watch -n 1 "free -h && echo '---' && grep -E '^(SwapCached|SwapTotal|SwapFree):' /proc/meminfo"
+# free-status — watch memory/swap usage. Usage: free-status [SECONDS]
+# License: GPLv3 · Credits: Felipe Facundes
+set -euo pipefail
+interval="${1:-1}"
+[[ "$interval" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
+    echo "Usage: ${0##*/} [SECONDS]" >&2; exit 2; }
+command -v watch >/dev/null || { echo 'free-status: watch not found' >&2; exit 1; }
+exec watch -n "$interval" "free -h && echo '---' && grep -E '^(SwapCached|SwapTotal|SwapFree):' /proc/meminfo"
