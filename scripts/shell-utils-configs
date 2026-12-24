@@ -1,0 +1,320 @@
+#!/usr/bin/env bash
+# shell-utils-configs — manage every shell_utils configuration file.
+#
+# The brother of `shell-utils`: the main CLI stays lean and delegates
+# `shell-utils config ...` here. This script owns the configuration
+# files the framework's tools generate under ~/.config/shell_utils/
+# (plus the rc integration), and can list, show, get, set, edit and
+# initialise each one — by argument, or interactively with a gum TUI
+# when gum is installed (plain numbered menu otherwise).
+#
+# Usage:
+#   shell-utils-configs                      interactive TUI (gum)
+#   shell-utils-configs list [--json]        known config files + state
+#   shell-utils-configs show <name>          print a config file
+#   shell-utils-configs path <name>          print its path
+#   shell-utils-configs get <name> <key>     print one value
+#   shell-utils-configs set <name> <key> <value>
+#   shell-utils-configs edit <name>          open in $EDITOR (backup first)
+#   shell-utils-configs init <name>          create with defaults if missing
+#
+# Names: ascii, ble, bash-modes, history-security, beep,
+#        notifications, notifications-fish, update, smartcd,
+#        smartfile, bashrc, zshrc, fish
+# License: GPLv3 · Credits: Felipe Facundes
+# --- end of help ---
+set -uo pipefail
+trap 'exit 0' PIPE  # head/grep closing the pipe is not an error
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown_config]="shell-utils-configs: unknown config: %s (try: list)"
+    [pt.unknown_config]="shell-utils-configs: configuração desconhecida: %s (tente: list)"
+    [es.unknown_config]="shell-utils-configs: configuración desconocida: %s (pruebe: list)"
+    [en.missing]="shell-utils-configs: %s does not exist yet (init creates it): %s"
+    [pt.missing]="shell-utils-configs: %s ainda não existe (init cria): %s"
+    [es.missing]="shell-utils-configs: %s aún no existe (init lo crea): %s"
+    [en.created]="created: %s"
+    [pt.created]="criado: %s"
+    [es.created]="creado: %s"
+    [en.exists]="already exists: %s"
+    [pt.exists]="já existe: %s"
+    [es.exists]="ya existe: %s"
+    [en.set_ok]="%s: %s = %s"
+    [pt.set_ok]="%s: %s = %s"
+    [es.set_ok]="%s: %s = %s"
+    [en.key_not_found]="shell-utils-configs: key not found in %s: %s"
+    [pt.key_not_found]="shell-utils-configs: chave não encontrada em %s: %s"
+    [es.key_not_found]="shell-utils-configs: clave no encontrada en %s: %s"
+    [en.no_editor]="shell-utils-configs: no editor found (set \$EDITOR)"
+    [pt.no_editor]="shell-utils-configs: nenhum editor encontrado (defina \$EDITOR)"
+    [es.no_editor]="shell-utils-configs: no se encontró editor (defina \$EDITOR)"
+    [en.backup]="backup: %s"
+    [pt.backup]="backup: %s"
+    [es.backup]="backup: %s"
+    [en.choose_config]="Choose a configuration"
+    [pt.choose_config]="Escolha uma configuração"
+    [es.choose_config]="Elija una configuración"
+    [en.choose_action]="What to do with %s?"
+    [pt.choose_action]="O que fazer com %s?"
+    [es.choose_action]="¿Qué hacer con %s?"
+    [en.state_present]="present"
+    [pt.state_present]="presente"
+    [es.state_present]="presente"
+    [en.state_missing]="missing"
+    [pt.state_missing]="ausente"
+    [es.state_missing]="ausente"
+    [en.unknown_command]="shell-utils-configs: unknown command: %s (try: --help)"
+    [pt.unknown_command]="shell-utils-configs: comando desconhecido: %s (tente: --help)"
+    [es.unknown_command]="shell-utils-configs: comando desconocido: %s (pruebe: --help)"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}\n" "$@"; }
+
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/shell_utils"
+
+# Registry: name -> file (relative to CONFIG_HOME unless absolute).
+declare -A CONFIG_FILES=(
+    [ascii]="ascii_themes_select.conf"
+    [ble]="ble_bash.conf"
+    [bash-modes]="bash-modes.conf"
+    [history-security]="history-security.conf"
+    [beep]="shell_utils_beep_sound.conf"
+    [notifications]="shell_utils_notifications.conf"
+    [notifications-fish]="shell_utils_notifications.fish_conf"
+    [update]="shell_utils_update.conf"
+    [smartcd]="smartcd/smartcd.conf"
+    [smartfile]="smartfile/smartfile.conf"
+    [bashrc]="$HOME/.bashrc"
+    [zshrc]="$HOME/.zshrc"
+    [fish]="$HOME/.config/fish/config.fish"
+)
+CONFIG_ORDER=(ascii ble bash-modes history-security beep notifications
+              notifications-fish update smartcd smartfile bashrc zshrc fish)
+
+config_path() {
+    local name="$1" file="${CONFIG_FILES[$name]:-}"
+    [[ -n "$file" ]] || return 1
+    if [[ "$file" == /* ]]; then printf '%s\n' "$file";
+    else printf '%s/%s\n' "$CONFIG_HOME" "$file"; fi
+}
+
+require_config() {
+    local name="$1" path
+    path="$(config_path "$name")" || { msg unknown_config "$name" >&2; exit 2; }
+    printf '%s\n' "$path"
+}
+
+require_existing() {
+    local name="$1" path; path="$(require_config "$name")"
+    [[ -f "$path" ]] || { msg missing "$name" "$path" >&2; exit 1; }
+    printf '%s\n' "$path"
+}
+
+backup_file() {
+    local path="$1" backup="${path}.bak-$(date +%Y%m%d%H%M%S)"
+    cp -a "$path" "$backup" && msg backup "$backup" >&2
+}
+
+cmd_list() {
+    local json=0; [[ "${1:-}" == "--json" ]] && json=1
+    local name path state first=1
+    [[ "$json" == 1 ]] && printf '['
+    for name in "${CONFIG_ORDER[@]}"; do
+        path="$(config_path "$name")"
+        if [[ -f "$path" ]]; then state="$(msg state_present)"; else state="$(msg state_missing)"; fi
+        if [[ "$json" == 1 ]]; then
+            [[ "$first" == 1 ]] || printf ','
+            first=0
+            printf '{"name":"%s","path":"%s","present":%s}' \
+                "$name" "$path" "$([[ -f "$path" ]] && echo true || echo false)"
+        else
+            printf '%-20s %-8s %s\n' "$name" "$state" "$path" 2>/dev/null || exit 0
+        fi
+    done
+    [[ "$json" == 1 ]] && printf ']\n'
+    return 0
+}
+
+cmd_show() { local path; path="$(require_existing "$1")" || exit 1; [[ -n "$path" ]] || exit 1; cat "$path"; }
+cmd_path() { require_config "$1"; }
+
+# Key/value formats in the wild: "KEY = value", "KEY=value", "set KEY value".
+cmd_get() {
+    local name="$1" key="$2" path value
+    path="$(require_existing "$name")" || exit 1
+    [[ -n "$path" ]] || exit 1
+    value="$(awk -v k="$key" '
+        $0 ~ "^[[:space:]]*(set[[:space:]]+)?" k "[[:space:]]*=" {
+            sub(/^[^=]*=[[:space:]]*/, ""); print; exit }
+        $0 ~ "^[[:space:]]*set[[:space:]]+" k "[[:space:]]+" {
+            sub(/^[[:space:]]*set[[:space:]]+[^[:space:]]+[[:space:]]+/, ""); print; exit }
+    ' "$path")"
+    [[ -n "$value" ]] || { msg key_not_found "$name" "$key" >&2; exit 1; }
+    printf '%s\n' "$value"
+}
+
+cmd_set() {
+    local name="$1" key="$2" value="$3" path tmp
+    path="$(require_config "$name")"
+    mkdir -p "$(dirname "$path")"
+    [[ -f "$path" ]] || : >| "$path"
+    backup_file "$path"
+    tmp="$(mktemp)" || exit 1
+    # Replace in place preserving the file's own format; append if absent.
+    if grep -qE "^[[:space:]]*(set[[:space:]]+)?${key}[[:space:]]*=" "$path"; then
+        sed -E "s|^([[:space:]]*(set[[:space:]]+)?${key}[[:space:]]*=[[:space:]]*).*|\1${value}|" \
+            "$path" >| "$tmp"
+    elif grep -qE "^[[:space:]]*set[[:space:]]+${key}[[:space:]]+" "$path"; then
+        sed -E "s|^([[:space:]]*set[[:space:]]+${key}[[:space:]]+).*|\1${value}|" \
+            "$path" >| "$tmp"
+    else
+        cat "$path" >| "$tmp"
+        printf '%s = %s\n' "$key" "$value" >> "$tmp"
+    fi
+    cat "$tmp" >| "$path"
+    rm -f "$tmp"
+    msg set_ok "$name" "$key" "$value"
+}
+
+cmd_edit() {
+    local path editor="${EDITOR:-${VISUAL:-}}"
+    path="$(require_config "$1")"
+    mkdir -p "$(dirname "$path")"
+    [[ -f "$path" ]] || : >| "$path"
+    if [[ -z "$editor" ]]; then
+        for candidate in nano vim vi; do
+            command -v "$candidate" >/dev/null && { editor="$candidate"; break; }
+        done
+    fi
+    [[ -n "$editor" ]] || { msg no_editor >&2; exit 1; }
+    backup_file "$path"
+    "$editor" "$path"
+}
+
+cmd_init() {
+    local name="$1" path
+    path="$(require_config "$name")"
+    if [[ -f "$path" ]]; then msg exists "$path"; return 0; fi
+    mkdir -p "$(dirname "$path")"
+    case "$name" in
+        update)
+            cat >| "$path" <<'EOF'
+# shell_utils auto-update configuration
+SHELL_UTILS_AUTO_UPDATE=1
+UPDATE_CHECK_INTERVAL=21600
+SHELL_UTILS_AUTO_BACKUP=1
+EOF
+            ;;
+        ascii)
+            cat >| "$path" <<'EOF'
+# ASCII Theme Manager Configuration
+ASCII Theme Index = 8
+ASCII Theme Color Index = 41
+ASCII Theme Color ANSI = 0
+READER = 0
+EOF
+            ;;
+        history-security)
+            printf '# Set HISTORY_SECURITY to 1 to enable, 0 to disable.\nHISTORY_SECURITY=1\n' >| "$path"
+            ;;
+        ble)
+            cat >| "$path" <<'EOF'
+# If BLE_BASH_ENABLED is set to 0, it disables; if set to 1, it enables ble.sh from akinomyoga's GitHub repository;
+# and if set to 2, it enables an alternative, simple but functional version of ble.
+BLE_BASH_ENABLED=0
+EOF
+            ;;
+        notifications|notifications-fish)
+            printf '# shell_utils notifications\nBEEP=0\nNOTIFY=0\n' >| "$path"
+            ;;
+        smartcd)
+            cat >| "$path" <<'EOF'
+# smartcd configuration (0=off, 1=on, 2=on with autoexec trust check)
+SMARTCD=1
+SMARTCD_HIST_SIZE=100
+SMARTCD_HIST_IGNORE=".git"
+SMARTCD_AUTOEXEC_ASK=1
+EOF
+            ;;
+        smartfile)
+            cat >| "$path" <<'EOF'
+# smartfile configuration (0=off, 1=on, 2=on with history cleanup)
+SMARTFILE=1
+SMARTFILE_HIST_SIZE=100
+SMARTFILE_HIST_IGNORE=".git|*.tmp|*.log|*.swp"
+SMARTFILE_HIST_REMOVE_INVALID=0
+EOF
+            ;;
+        *)
+            printf '# %s — shell_utils configuration\n' "$name" >| "$path"
+            ;;
+    esac
+    msg created "$path"
+}
+
+# --- interactive TUI: gum when available, numbered menu otherwise ---
+interactive() {
+    local name action
+    if command -v gum >/dev/null; then
+        name="$(printf '%s\n' "${CONFIG_ORDER[@]}" | gum choose --header "$(msg choose_config)")" || return 0
+        [[ -n "$name" ]] || return 0
+        action="$(printf 'show\nedit\nget\nset\ninit\npath\n' | gum choose --header "$(msg choose_action "$name")")" || return 0
+    else
+        local i=1 choice
+        for name in "${CONFIG_ORDER[@]}"; do printf '%2d) %s\n' "$i" "$name"; i=$((i+1)); done
+        read -rp "$(msg choose_config): " choice || return 0
+        name="${CONFIG_ORDER[$((choice-1))]:-}"
+        [[ -n "$name" ]] || return 0
+        printf '1) show  2) edit  3) get  4) set  5) init  6) path\n'
+        read -rp "$(msg choose_action "$name") " choice || return 0
+        case "$choice" in
+            1) action=show ;; 2) action=edit ;; 3) action=get ;;
+            4) action=set ;; 5) action=init ;; 6) action=path ;;
+            *) return 0 ;;
+        esac
+    fi
+    case "$action" in
+        show) cmd_show "$name" ;;
+        edit) cmd_edit "$name" ;;
+        path) cmd_path "$name" ;;
+        init) cmd_init "$name" ;;
+        get)
+            local key
+            if command -v gum >/dev/null; then key="$(gum input --placeholder "key")";
+            else read -rp "key: " key; fi
+            [[ -n "$key" ]] && cmd_get "$name" "$key" ;;
+        set)
+            local key value
+            if command -v gum >/dev/null; then
+                key="$(gum input --placeholder "key")"
+                value="$(gum input --placeholder "value")"
+            else
+                read -rp "key: " key; read -rp "value: " value
+            fi
+            [[ -n "$key" ]] && cmd_set "$name" "$key" "$value" ;;
+    esac
+}
+
+main() {
+    local command="${1:-}"
+    case "$command" in
+        "") interactive ;;
+        list) shift; cmd_list "$@" ;;
+        show) cmd_show "${2:?name}" ;;
+        path) cmd_path "${2:?name}" ;;
+        get) cmd_get "${2:?name}" "${3:?key}" ;;
+        set) cmd_set "${2:?name}" "${3:?key}" "${4:?value}" ;;
+        edit) cmd_edit "${2:?name}" ;;
+        init) cmd_init "${2:?name}" ;;
+        -h|--help|help)
+            awk 'NR==1{next} /^# --- end of help ---/{exit} {sub(/^# ?/,""); print}' "$0" ;;
+        *) msg unknown_command "$command" >&2; exit 2 ;;
+    esac
+}
+
+main "$@"

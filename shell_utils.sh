@@ -71,7 +71,6 @@ _shell_utils_path_append() {
         *) PATH="${PATH:+$PATH:}$1" ;;
     esac
 }
-_shell_utils_path_append "$SHELL_UTILS_HOME/bin"
 _shell_utils_path_append "$SHELL_UTILS_HOME/scripts"
 _shell_utils_path_append "$SHELL_UTILS_HOME/scripts/utils"
 export PATH

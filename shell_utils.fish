@@ -54,8 +54,7 @@ end
 
 # Append (never prepend): system commands win name collisions.
 # fish_add_path is idempotent, so reloading never grows PATH.
-fish_add_path --append "$SHELL_UTILS_HOME/bin" \
-    "$SHELL_UTILS_HOME/scripts" "$SHELL_UTILS_HOME/scripts/utils"
+fish_add_path --append "$SHELL_UTILS_HOME/scripts" "$SHELL_UTILS_HOME/scripts/utils"
 
 function __shell_utils_load_dir --argument-names dir load_error
     test -d "$dir"; or return 0

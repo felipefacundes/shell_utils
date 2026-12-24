@@ -1,16 +1,894 @@
-#!/usr/bin/env bash
-# License: GPLv3
-# Credits: Felipe Facundes
+#!/usr/bin/env python3
+# shell-utils — the shell_utils framework CLI.
+#
+# One predictable entry point for humans and AI agents alike:
+# discover, inspect, run safely, diagnose and test the whole framework
+# without guessing file names or sourcing anything blindly.
+#
+# Contract (see docs/AI-AGENTS.md):
+#   * stdout carries the result; diagnostics go to stderr.
+#   * --json produces machine-readable output on stdout, nothing else.
+#   * No colour when stdout is not a TTY or NO_COLOR is set.
+#   * Exit codes: 0 ok · 1 problem found / command failed ·
+#     2 usage error · 3 refused for safety / environment incompatible.
+#   * Destructive or privileged scripts require --yes to run via `run`.
+#
+# License: GPLv3 · Credits: Felipe Facundes
+"""shell_utils framework CLI: catalog, doctor, lint, safe run, scaffold."""
 
-: <<'DOCUMENTATION'
-This Bash script converts a binary string into its ASCII character representation, 
-showcasing its purpose of binary-to-text decoding.
-DOCUMENTATION
+from __future__ import annotations
 
-b="01010011 01001000 01000101 01001100 01001100 00100000 01010101 01010100 01001001 01001100 01010011"
-IFS=' ' read -ra binaries <<< "$b"
-for bin in "${binaries[@]}"; do
-  decimal=$((2#$bin))
-  printf "\\$(printf '%03o' "$decimal")"
-done
-echo
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VERSION = "2.0.0"
+
+EXIT_OK = 0
+EXIT_PROBLEM = 1
+EXIT_USAGE = 2
+EXIT_REFUSED = 3
+
+# Directories whose files are third-party / vendored: catalogued,
+# but never rewritten or lint-gated by framework tooling.
+VENDORED_PREFIXES = ("scripts/Freds_img/", "scripts/zz", "grml/")
+DATA_PREFIXES = ("ascii_arts_themes/", "sounds/", "icons/", "books/",
+                 "dictionaries/", "database/", "utilities/dotfiles/",
+                 "scripts/helps/markdowns/examples/")
+
+KNOWN_DEPS = [
+    "ffmpeg", "ffprobe", "magick", "convert", "identify", "fzf", "rg",
+    "jq", "curl", "wget", "git", "docker", "podman", "adb", "scrcpy",
+    "yt-dlp", "mpv", "vlc", "zenity", "kdialog", "rofi", "notify-send",
+    "xclip", "xsel", "wl-copy", "grim", "slurp", "scrot", "import",
+    "tesseract", "pdftotext", "gs", "sox", "arecord", "pactl", "wpctl",
+    "brightnessctl", "xrandr", "xdotool", "wmctrl", "pacman", "yay",
+    "apt", "dnf", "systemctl", "journalctl", "nft", "iptables", "ip",
+    "ss", "ping", "dig", "openssl", "gpg", "zip", "unzip", "7z", "tar",
+    "rsync", "ssh", "scp", "sftp", "python3", "node", "go", "cargo",
+    "gcc", "make", "cmake", "godot", "blender", "inkscape", "gimp",
+    "libreoffice", "lowriter", "trans", "tgpt", "ollama", "whisper",
+    "espeak", "flite", "figlet", "toilet", "lolcat", "cowsay", "less",
+    "bat", "eza", "lsd", "fd", "tree", "htop", "btop", "ncdu", "duf",
+]
+
+RISK_PATTERNS = {
+    "destructive": re.compile(
+        r"\brm\s+-[a-z]*r|\brm\s+-[a-z]*f|mkfs|dd\s+if=|shred|"
+        r"pacman\s+-R|apt(-get)?\s+(remove|purge)|factory[- ]reset|"
+        r"flush\s+ruleset|drop_caches|poweroff|shutdown|reboot"),
+    "privileged": re.compile(r"\b(sudo|doas|pkexec)\b"),
+    "network": re.compile(r"\b(curl|wget|git\s+clone|git\s+push|ssh|scp|rsync)\b"),
+    "remote-code": re.compile(r"(curl|wget)[^\n]*\|\s*(sudo\s+)?(ba|z|fi)?sh\b"),
+    "gui": re.compile(r"\b(zenity|kdialog|rofi|notify-send|xdg-open|mpv|vlc)\b"),
+    "interactive": re.compile(r"\bread\s+(-[a-z]+\s+)*[A-Za-z_]|\bselect\s+\w+\s+in\b"),
+}
+
+SECRET_PATTERNS = [
+    re.compile(r"(?i)(api[_-]?key|secret|token|password)\s*=\s*['\"][A-Za-z0-9_\-]{16,}['\"]"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bghp_[A-Za-z0-9]{30,}\b"),
+    re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),
+]
+
+
+def find_root(explicit: str | None) -> Path:
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    env = os.environ.get("SHELL_UTILS_HOME")
+    if env:
+        return Path(env).expanduser().resolve()
+    here = Path(__file__).resolve()
+    # scripts/shell-utils -> framework root is the parent of scripts/
+    if (here.parent.parent / "shell_utils.sh").exists():
+        return here.parent.parent
+    return (Path.home() / ".shell_utils").resolve()
+
+
+def read_text(path: Path, limit: int = 262_144) -> str:
+    try:
+        return path.read_bytes()[:limit].decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def shebang_of(text: str) -> str:
+    first = text.split("\n", 1)[0].strip()
+    return first[2:].strip() if first.startswith("#!") else ""
+
+
+def language_of(path: Path, text: str) -> str:
+    if "grml" in path.parts:
+        return "zsh"
+    sb = shebang_of(text)
+    for lang in ("python", "fish", "zsh", "bash", "sh"):
+        if lang in sb:
+            return "python" if lang == "python" else lang
+    suffix = path.suffix.lower()
+    return {".sh": "bash", ".bash": "bash", ".zsh": "zsh",
+            ".fish": "fish", ".py": "python"}.get(suffix, "data")
+
+
+def describe(text: str) -> str:
+    """First meaningful comment/docstring line, for catalogues."""
+    lines = text.splitlines()
+    in_doc = False
+    for raw in lines[:60]:
+        line = raw.strip()
+        if line.startswith("#!"):
+            continue
+        if "<<" in line and "DOCUMENTATION" in line:
+            in_doc = True
+            continue
+        if in_doc and line == "DOCUMENTATION":
+            break
+        if line.startswith(('"""', "'''")):
+            if in_doc:
+                break
+            in_doc = True
+            rest = line[3:].strip().strip('"\'')
+            if rest:
+                return rest[:160]
+            continue
+        if in_doc:
+            if line:
+                return line.strip('"\'')[:160]
+            continue
+        if line.startswith("#"):
+            body = line.lstrip("#").strip()
+            low = body.lower()
+            if not body or set(body) <= set("=-_*# "):
+                continue
+            if low.startswith(("license", "credits", "author", "copyright",
+                               "shellcheck", "vim:", "encoding")):
+                continue
+            return body[:160]
+        if line:
+            break
+    return ""
+
+
+def risks_of(text: str) -> list[str]:
+    # Ignore echo/printf lines: "run: sudo apt install x" in a hint is
+    # documentation, not privilege escalation.
+    code = re.sub(r"(?m)^\s*(echo|printf)\b.*$", "", text)
+    return sorted(name for name, pat in RISK_PATTERNS.items() if pat.search(code))
+
+
+def deps_of(text: str) -> list[str]:
+    words = set(re.findall(r"[A-Za-z0-9_+.-]+", text))
+    return [d for d in KNOWN_DEPS if d in words]
+
+
+def category_of(rel: str) -> str:
+    if rel.startswith("scripts/utils/"):
+        return "utils"
+    if rel.startswith("scripts/helps/"):
+        return "help"
+    if rel.startswith("scripts/faqs/"):
+        return "faq"
+    if rel.startswith("scripts/Freds_img/"):
+        return "imagemagick-fred"
+    if rel.startswith("scripts/"):
+        return "script"
+    if rel.startswith("aliases/"):
+        return "alias"
+    if rel.startswith("functions/"):
+        return "function"
+    if rel.startswith("variables/"):
+        return "variable"
+    if rel.startswith("priority/"):
+        return "priority"
+    if rel.startswith("modules_for_scripts/"):
+        return "module"
+    if rel.startswith("utilities/completions/"):
+        return "completion"
+    return "core"
+
+
+def scan(root: Path) -> list[dict]:
+    """Catalogue every code file in the framework (no execution)."""
+    entries: list[dict] = []
+    paths: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root).as_posix()
+        dirnames[:] = [d for d in dirnames
+                       if d not in (".git", "__pycache__")
+                       and not (rel_dir + "/" + d + "/").lstrip("./")
+                       .startswith(DATA_PREFIXES)]
+        paths.extend(Path(dirpath) / f for f in filenames)
+    for path in sorted(paths):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith(DATA_PREFIXES):
+            continue
+        text = read_text(path)
+        lang = language_of(path, text)
+        if lang == "data" and not shebang_of(text):
+            continue
+        entries.append({
+            "name": path.name,
+            "path": rel,
+            "category": category_of(rel),
+            "language": lang,
+            "shebang": shebang_of(text),
+            "description": describe(text),
+            "executable": bool(path.stat().st_mode & 0o111),
+            "size": path.stat().st_size,
+            "lines": text.count("\n") + (1 if text and not text.endswith("\n") else 0),
+            "has_help": bool(re.search(r"--help|usage|uso:|ajuda", text, re.I)),
+            "risks": risks_of(text),
+            "dependencies": deps_of(text),
+            "vendored": rel.startswith(VENDORED_PREFIXES),
+        })
+    # Aliases and functions defined inside sourced files.
+    for entry in list(entries):
+        if entry["category"] not in ("alias", "function"):
+            continue
+        text = read_text(root / entry["path"])
+        for match in re.finditer(r"^\s*alias\s+(?:--\s+)?([A-Za-z0-9_.-]+)=", text, re.M):
+            entries.append({
+                "name": match.group(1), "path": entry["path"],
+                "category": "alias-name", "language": entry["language"],
+                "shebang": "", "description": "", "executable": False,
+                "size": 0, "lines": 0, "has_help": False,
+                "risks": [], "dependencies": [], "vendored": False,
+            })
+        for match in re.finditer(
+                r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*\(\s*\)\s*\{", text, re.M):
+            entries.append({
+                "name": match.group(1), "path": entry["path"],
+                "category": "function-name", "language": entry["language"],
+                "shebang": "", "description": "", "executable": False,
+                "size": 0, "lines": 0, "has_help": False,
+                "risks": [], "dependencies": [], "vendored": False,
+            })
+    return entries
+
+
+def catalog(root: Path, use_cache: bool = True) -> list[dict]:
+    cache_dir = Path(os.environ.get(
+        "XDG_CACHE_HOME", Path.home() / ".cache")) / "shell_utils"
+    cache_file = cache_dir / "catalog.json"
+    fingerprint = ""
+    if use_cache:
+        try:
+            newest = 0.0
+            count = 0
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if d != ".git"]
+                for name in filenames:
+                    count += 1
+                    try:
+                        newest = max(newest, (Path(dirpath) / name)
+                                     .stat(follow_symlinks=False).st_mtime)
+                    except OSError:
+                        pass
+            fingerprint = hashlib.sha256(
+                f"{root}:{count}:{newest:.3f}:{VERSION}".encode()).hexdigest()
+            if cache_file.exists():
+                data = json.loads(cache_file.read_text())
+                if data.get("fingerprint") == fingerprint:
+                    return data["entries"]
+        except (OSError, ValueError, KeyError):
+            pass
+    entries = scan(root)
+    if use_cache and fingerprint:
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(json.dumps(
+                {"fingerprint": fingerprint, "entries": entries}))
+        except OSError:
+            pass
+    return entries
+
+
+def emit(data, as_json: bool, human: str = "") -> None:
+    if as_json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    elif human:
+        print(human)
+
+
+def find_entry(entries: list[dict], name: str) -> dict | None:
+    exact = [e for e in entries if e["name"] == name]
+    runnable = [e for e in exact if e["category"] in
+                ("script", "utils", "faq", "imagemagick-fred", "core")]
+    if runnable:
+        return runnable[0]
+    if exact:
+        return exact[0]
+    partial = [e for e in entries if name.lower() in e["name"].lower()]
+    return partial[0] if len(partial) == 1 else None
+
+
+# --------------------------------------------------------------------------
+# Subcommands
+# --------------------------------------------------------------------------
+
+def cmd_list(args, root: Path) -> int:
+    entries = catalog(root, not args.no_cache)
+    if args.category:
+        entries = [e for e in entries if e["category"] == args.category]
+    if args.risk:
+        entries = [e for e in entries if args.risk in e["risks"]]
+    if args.language:
+        entries = [e for e in entries if e["language"] == args.language]
+    entries = entries[: args.limit] if args.limit else entries
+    human = "\n".join(
+        f"{e['name']:<38} {e['category']:<16} {e['language']:<7} "
+        f"{','.join(e['risks']) or '-':<28} {e['description'][:70]}"
+        for e in entries)
+    emit({"count": len(entries), "entries": entries}, args.json, human)
+    return EXIT_OK
+
+
+def cmd_search(args, root: Path) -> int:
+    query = args.query.lower()
+    entries = [e for e in catalog(root, not args.no_cache)
+               if query in e["name"].lower()
+               or query in e["description"].lower()
+               or query in e["path"].lower()]
+    human = "\n".join(
+        f"{e['name']:<38} {e['path']:<52} {e['description'][:70]}"
+        for e in entries) or f"nothing found for {args.query!r}"
+    emit({"query": args.query, "count": len(entries), "entries": entries},
+         args.json, human)
+    return EXIT_OK if entries else EXIT_PROBLEM
+
+
+def cmd_show(args, root: Path) -> int:
+    entries = catalog(root, not args.no_cache)
+    entry = find_entry(entries, args.name)
+    if not entry:
+        print(f"shell-utils: not found: {args.name}", file=sys.stderr)
+        return EXIT_PROBLEM
+    detail = dict(entry)
+    detail["absolute_path"] = str(root / entry["path"])
+    detail["missing_dependencies"] = [
+        d for d in entry["dependencies"] if not shutil.which(d)]
+    human = "\n".join([
+        f"name:        {entry['name']}",
+        f"path:        {entry['path']}",
+        f"category:    {entry['category']} · {entry['language']} · "
+        f"{entry['lines']} lines",
+        f"description: {entry['description'] or '(none)'}",
+        f"risks:       {', '.join(entry['risks']) or 'none detected'}",
+        f"depends on:  {', '.join(entry['dependencies']) or 'nothing known'}",
+        f"missing:     {', '.join(detail['missing_dependencies']) or 'nothing'}",
+        f"has --help:  {'yes' if entry['has_help'] else 'no'}",
+        f"run safely:  shell-utils run {entry['name']} --dry-run",
+    ])
+    emit(detail, args.json, human)
+    return EXIT_OK
+
+
+def cmd_run(args, root: Path) -> int:
+    entries = catalog(root, not args.no_cache)
+    entry = find_entry(entries, args.name)
+    if not entry or entry["category"] in ("alias-name", "function-name",
+                                           "alias", "function", "variable"):
+        print(f"shell-utils: not a runnable script: {args.name}",
+              file=sys.stderr)
+        return EXIT_PROBLEM
+    target = root / entry["path"]
+    command = [str(target)] + list(args.args)
+    dangerous = [r for r in entry["risks"]
+                 if r in ("destructive", "privileged", "remote-code")]
+    plan = {"name": entry["name"], "path": entry["path"],
+            "command": command, "risks": entry["risks"],
+            "dry_run": bool(args.dry_run)}
+    if args.dry_run:
+        emit(plan, args.json,
+             "dry-run, would execute: " + " ".join(command) +
+             f"\nrisks: {', '.join(entry['risks']) or 'none detected'}")
+        return EXIT_OK
+    if dangerous and not args.yes:
+        emit({**plan, "refused": dangerous}, args.json,
+             f"refused: {entry['name']} is tagged {', '.join(dangerous)}; "
+             "re-run with --yes if you really mean it")
+        return EXIT_REFUSED
+    if not os.access(target, os.X_OK):
+        print(f"shell-utils: not executable: {target}", file=sys.stderr)
+        return EXIT_REFUSED
+    return subprocess.run(command).returncode
+
+
+def syntax_check(root: Path, entries: list[dict]) -> list[dict]:
+    problems = []
+    checkers = {"bash": ["bash", "-n"], "zsh": ["zsh", "-n"],
+                "fish": ["fish", "-n"], "sh": ["sh", "-n"]}
+    for entry in entries:
+        if entry["category"].endswith("-name") or entry["vendored"]:
+            continue
+        path = root / entry["path"]
+        lang = entry["language"]
+        if lang == "python":
+            try:
+                compile(path.read_bytes(), str(path), "exec")
+            except SyntaxError as exc:
+                problems.append({"path": entry["path"], "check": "python",
+                                 "error": f"line {exc.lineno}: {exc.msg}"})
+            continue
+        checker = checkers.get(lang)
+        if not checker or not shutil.which(checker[0]):
+            continue
+        # .sh files are sourced by bash AND zsh; they must parse in both.
+        shells = [checker]
+        if path.suffix == ".sh" and shutil.which("zsh"):
+            shells.append(["zsh", "-n"])
+        for cmd in shells:
+            proc = subprocess.run(cmd + [str(path)],
+                                  capture_output=True, text=True, timeout=30)
+            if proc.returncode != 0:
+                problems.append({
+                    "path": entry["path"], "check": cmd[0],
+                    "error": proc.stderr.strip().splitlines()[-1]
+                    if proc.stderr.strip() else "syntax error"})
+    return problems
+
+
+def cmd_lint(args, root: Path) -> int:
+    entries = catalog(root, not args.no_cache)
+    problems = syntax_check(root, entries)
+    shellcheck = shutil.which("shellcheck")
+    sc_problems: list[dict] = []
+    if shellcheck and not args.no_shellcheck:
+        files = [str(root / e["path"]) for e in entries
+                 if e["language"] == "bash" and not e["vendored"]
+                 and not e["category"].endswith("-name")]
+        for i in range(0, len(files), 80):
+            proc = subprocess.run(
+                [shellcheck, "-S", "error", "-f", "gcc"] + files[i:i + 80],
+                capture_output=True, text=True, timeout=300)
+            for line in proc.stdout.splitlines():
+                sc_problems.append({"path": line.split(":")[0],
+                                    "check": "shellcheck", "error": line})
+    all_problems = problems + sc_problems
+    human = "\n".join(f"{p['path']}: [{p['check']}] {p['error']}"
+                      for p in all_problems) or \
+        f"lint clean: {len(entries)} catalogued entries checked"
+    emit({"checked": len(entries), "problems": all_problems,
+          "shellcheck": bool(shellcheck)}, args.json, human)
+    return EXIT_OK if not all_problems else EXIT_PROBLEM
+
+
+def cmd_doctor(args, root: Path) -> int:
+    checks: list[dict] = []
+
+    def check(name: str, ok: bool, detail: str, fix: str = "") -> None:
+        checks.append({"name": name, "ok": ok, "detail": detail, "fix": fix})
+
+    check("framework-root", (root / "shell_utils.sh").exists(),
+          f"root: {root}", "clone into ~/.shell_utils or set SHELL_UTILS_HOME")
+    check("git-repository", (root / ".git").exists(),
+          "git checkout" if (root / ".git").exists() else "not a git checkout",
+          "install from a git clone so updates are auditable")
+    for shell in ("bash", "zsh", "fish"):
+        check(f"shell-{shell}", bool(shutil.which(shell)),
+              shutil.which(shell) or "not installed",
+              f"install {shell} to use its loader")
+
+    entries = catalog(root, not args.no_cache)
+
+    hardcoded = []
+    for loader in ("aliases.sh", "aliases.fish", "functions.sh",
+                   "functions.fish", "variables.sh", "variables.fish",
+                   "priority.sh", "priority.fish"):
+        text = read_text(root / loader)
+        if re.search(r"/home/[A-Za-z0-9_.-]+/", text):
+            hardcoded.append(loader)
+    check("portable-loaders", not hardcoded,
+          "no /home/<user> paths in loaders" if not hardcoded
+          else f"hardcoded home in: {', '.join(hardcoded)}",
+          "regenerate loaders with tools/gen-loaders.py")
+
+    fish_loader = read_text(root / "shell_utils.fish")
+    fish_code = "\n".join(
+        line for line in fish_loader.splitlines()
+        if not line.strip().startswith("#"))
+    check("fish-loader-return", not re.search(r"\bexit\b", fish_code),
+          "fish loader uses return, never exit (conf.d safe)",
+          "replace exit with return in shell_utils.fish")
+
+    alias_names: dict[str, list[str]] = {}
+    for e in entries:
+        if e["category"] != "alias" or e["language"] != "bash":
+            continue
+        depth = 0
+        for line in read_text(root / e["path"]).splitlines():
+            stripped = line.strip()
+            if re.match(r"if\b", stripped):
+                depth += 1
+            elif stripped == "fi":
+                depth = max(0, depth - 1)
+            match = re.match(r"alias\s+(?:--\s+)?([A-Za-z0-9_.-]+)=", stripped)
+            if match and depth == 0:
+                alias_names.setdefault(match.group(1), []).append(e["path"])
+    duplicates = {k: v for k, v in alias_names.items() if len(v) > 1}
+    check("duplicate-aliases", not duplicates,
+          "no alias defined twice" if not duplicates else
+          "; ".join(f"{k} in {', '.join(sorted(set(v)))}"
+                    for k, v in sorted(duplicates.items())[:10]),
+          "keep one definition; the last loaded silently wins today")
+
+    broken_refs = []
+    for e in entries:
+        if e["category"] not in ("alias", "function"):
+            continue
+        text = read_text(root / e["path"])
+        for ref in re.findall(r"~/\.shell_utils/((?:\\ |[A-Za-z0-9_./-])+)", text):
+            ref = ref.replace("\\ ", " ")
+            if not (root / ref).exists():
+                broken_refs.append(f"{e['path']} -> {ref}")
+    check("alias-targets", not broken_refs,
+          "every ~/.shell_utils reference exists" if not broken_refs
+          else "; ".join(sorted(set(broken_refs))[:10]),
+          "fix the path or create the missing script")
+
+    py_bad = [e["path"] for e in entries if e["language"] == "python"
+              and e["shebang"] and "python3" not in e["shebang"]]
+    check("python3-shebangs", not py_bad,
+          "all Python scripts use python3" if not py_bad
+          else f"{len(py_bad)} scripts would not run without a `python` alias",
+          "use #!/usr/bin/env python3")
+
+    not_exec = [e["path"] for e in entries
+                if e["category"] in ("script", "utils", "faq")
+                and e["shebang"] and not e["executable"]]
+    check("executable-bits", not not_exec,
+          "every script is executable" if not not_exec
+          else f"not executable: {', '.join(not_exec[:10])}",
+          "chmod +x the listed scripts")
+
+    secrets = []
+    for e in entries:
+        if e["category"].endswith("-name") or e["vendored"]:
+            continue
+        text = read_text(root / e["path"])
+        if any(p.search(text) for p in SECRET_PATTERNS):
+            secrets.append(e["path"])
+    check("hardcoded-secrets", not secrets,
+          "no hardcoded credentials found" if not secrets
+          else f"possible credentials in: {', '.join(secrets)} (values redacted)",
+          "move to an environment variable and rotate the exposed key")
+
+    path_parts = os.environ.get("PATH", "").split(":")
+    dup_path = sorted({p for p in path_parts if p and path_parts.count(p) > 1})
+    check("path-duplicates", not dup_path,
+          "PATH has no repeated entries" if not dup_path
+          else f"repeated in PATH: {', '.join(dup_path[:6])}",
+          "reload the shell; loaders now prepend idempotently")
+
+    rc_marker = False
+    for rc in (Path.home() / ".bashrc", Path.home() / ".zshrc"):
+        if rc.exists() and "shell_utils" in read_text(rc):
+            rc_marker = True
+    fish_conf = Path.home() / ".config/fish/conf.d/shell_utils.fish"
+    check("rc-integration", rc_marker or fish_conf.exists(),
+          "shell rc loads shell_utils" if rc_marker or fish_conf.exists()
+          else "no rc file loads shell_utils yet",
+          "run install.sh (it inserts a marked block, never replaces your rc)")
+
+    deps = {}
+    for dep in ("git", "fzf", "ffmpeg", "magick", "jq", "curl", "less"):
+        deps[dep] = bool(shutil.which(dep))
+    check("core-dependencies", deps["git"] and deps["curl"],
+          ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in deps.items()),
+          "optional tools unlock the scripts that need them; see shell-utils show")
+
+    failed = [c for c in checks if not c["ok"]]
+    human_lines = [
+        f"{'ok  ' if c['ok'] else 'FAIL'} {c['name']:<24} {c['detail']}"
+        + (f"\n     fix: {c['fix']}" if not c["ok"] and c["fix"] else "")
+        for c in checks]
+    human_lines.append(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")
+    emit({"root": str(root), "checks": checks,
+          "passed": len(checks) - len(failed), "failed": len(failed)},
+         args.json, "\n".join(human_lines))
+    return EXIT_OK if not failed else EXIT_PROBLEM
+
+
+def cmd_bench(args, root: Path) -> int:
+    results = {}
+    env = dict(os.environ, SHELL_UTILS_HOME=str(root),
+               SHELL_UTILS_NO_UPDATE="1", SHELL_UTILS_NO_ASCII="1",
+               SHELL_UTILS_NO_HISTORY_SECURITY="1", TERM="xterm-256color")
+    probes = {
+        "bash": ["bash", "-c", f'source "{root}/shell_utils.sh"'],
+        "zsh": ["zsh", "-c", f'source "{root}/shell_utils.sh"'],
+        "fish": ["fish", "-i", "-c", f'source "{root}/shell_utils.fish"'],
+    }
+    for shell, cmd in probes.items():
+        if not shutil.which(shell):
+            results[shell] = {"available": False}
+            continue
+        times = []
+        for _ in range(max(1, args.rounds)):
+            start = time.perf_counter()
+            proc = subprocess.run(cmd, env=env, capture_output=True,
+                                  text=True, timeout=60)
+            times.append((time.perf_counter() - start) * 1000)
+            if proc.returncode != 0:
+                results[shell] = {"available": True, "error": proc.stderr[-400:]}
+                break
+        else:
+            results[shell] = {"available": True,
+                              "median_ms": round(sorted(times)[len(times) // 2], 1),
+                              "min_ms": round(min(times), 1),
+                              "rounds": len(times)}
+    human = "\n".join(
+        f"{shell:<6} " + (f"median {r['median_ms']} ms (min {r['min_ms']} ms)"
+                           if r.get("median_ms") is not None
+                           else r.get("error", "not installed"))
+        for shell, r in results.items())
+    emit({"root": str(root), "load_times": results}, args.json, human)
+    return EXIT_OK
+
+
+def cmd_env(args, root: Path) -> int:
+    if args.shell == "fish":
+        lines = [f"set -gx SHELL_UTILS_HOME {root}",
+                 f"fish_add_path {root}/scripts {root}/scripts/utils"]
+    else:
+        lines = [f'export SHELL_UTILS_HOME="{root}"',
+                 f'export PATH="{root}/bin:{root}/scripts:{root}/scripts/utils:$PATH"']
+    emit({"shell": args.shell, "lines": lines}, args.json, "\n".join(lines))
+    return EXIT_OK
+
+
+def cmd_completion(args, root: Path) -> int:
+    entries = catalog(root, not args.no_cache)
+    names = sorted({e["name"] for e in entries
+                    if e["category"] in ("script", "utils", "faq")})
+    subcommands = "list search show run config doctor lint test bench env completion new catalog version"
+    if args.shell == "bash":
+        text = ("# shell-utils bash completion\n"
+                "_shell_utils() {\n"
+                "  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
+                "  if [[ $COMP_CWORD -eq 1 ]]; then\n"
+                f"    COMPREPLY=( $(compgen -W \"{subcommands}\" -- \"$cur\") )\n"
+                "  elif [[ ${COMP_WORDS[1]} == show || ${COMP_WORDS[1]} == run ]]; then\n"
+                f"    COMPREPLY=( $(compgen -W \"{' '.join(names)}\" -- \"$cur\") )\n"
+                "  fi\n}\ncomplete -F _shell_utils shell-utils\n")
+    elif args.shell == "zsh":
+        text = ("#compdef shell-utils\n"
+                "_shell_utils() {\n"
+                "  local -a subcommands names\n"
+                f"  subcommands=({subcommands})\n"
+                f"  names=({' '.join(names)})\n"
+                "  if (( CURRENT == 2 )); then compadd -- $subcommands\n"
+                "  elif [[ $words[2] == (show|run) ]]; then compadd -- $names; fi\n"
+                "}\n_shell_utils \"$@\"\n")
+    else:
+        lines = [f"complete -c shell-utils -n __fish_use_subcommand -a {c}"
+                 for c in subcommands.split()]
+        lines += [f"complete -c shell-utils -n '__fish_seen_subcommand_from show run' -a {n}"
+                  for n in names]
+        text = "\n".join(lines) + "\n"
+    emit({"shell": args.shell, "completion": text}, args.json, text.rstrip())
+    return EXIT_OK
+
+
+TEMPLATES = {
+    "bash": """#!/usr/bin/env bash
+# {name} — TODO: one-line description (shown in `shell-utils list`).
+#
+# Usage: {name} [--help] [arguments]
+# License: GPLv3 · Credits: Felipe Facundes
+set -euo pipefail
+
+usage() {{
+    printf 'Usage: %s [--help] [arguments]\\n' "${{0##*/}}"
+}}
+
+main() {{
+    case "${{1:-}}" in
+        -h|--help) usage; return 0 ;;
+    esac
+    # TODO: implement. stdout = result, stderr = diagnostics.
+    printf 'hello from {name}\\n'
+}}
+
+main "$@"
+""",
+    "python": """#!/usr/bin/env python3
+\"\"\"{name} — TODO: one-line description (shown in `shell-utils list`).\"\"\"
+import argparse
+import sys
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true",
+                        help="machine-readable output")
+    args = parser.parse_args(argv)
+    print("hello from {name}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        # Downstream closed the pipe (e.g. `| head`): not an error.
+        import os
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        sys.exit(0)
+""",
+    "fish": """#!/usr/bin/env fish
+# {name} — TODO: one-line description (shown in `shell-utils list`).
+# License: GPLv3 · Credits: Felipe Facundes
+
+if contains -- --help $argv; or contains -- -h $argv
+    echo "Usage: {name} [--help] [arguments]"
+    exit 0
+end
+
+echo "hello from {name}"
+""",
+}
+
+
+def cmd_new(args, root: Path) -> int:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.name):
+        print("shell-utils: name must be kebab-case [a-z0-9-]", file=sys.stderr)
+        return EXIT_USAGE
+    target = root / "scripts" / args.name
+    if target.exists():
+        print(f"shell-utils: already exists: {target}", file=sys.stderr)
+        return EXIT_PROBLEM
+    target.write_text(TEMPLATES[args.lang].format(name=args.name))
+    target.chmod(0o755)
+    emit({"created": str(target), "language": args.lang}, args.json,
+         f"created {target} — edit it, then: shell-utils lint && shell-utils show {args.name}")
+    return EXIT_OK
+
+
+def cmd_config(args, root: Path) -> int:
+    """Delegate configuration management to the brother script.
+
+    shell-utils stays lean: `shell-utils config ...` execs
+    scripts/utils/shell-utils-configs with the remaining arguments
+    (list/show/get/set/edit/init, gum TUI when called bare).
+    """
+    brother = root / "scripts" / "utils" / "shell-utils-configs"
+    if not brother.is_file():
+        print(f"shell-utils: brother script not found: {brother}", file=sys.stderr)
+        return EXIT_PROBLEM
+    os.execv("/usr/bin/env", ["env", "bash", str(brother), *args.args])
+    return EXIT_PROBLEM  # unreachable
+
+
+def cmd_test(args, root: Path) -> int:
+    runner = root / "tests" / "run.sh"
+    if not runner.exists():
+        print("shell-utils: tests/run.sh missing", file=sys.stderr)
+        return EXIT_PROBLEM
+    return subprocess.run(["bash", str(runner)], cwd=root).returncode
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # `config` is delegated whole to the brother script, including
+    # --help, which argparse would otherwise swallow.
+    root_arg = None
+    rest = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--root" and i + 1 < len(argv):
+            root_arg = argv[i + 1]; i += 2
+        else:
+            rest.append(argv[i]); i += 1
+    if rest[:1] == ["config"]:
+        class _Args: pass
+        a = _Args(); a.args = rest[1:]
+        return cmd_config(a, find_root(root_arg))
+    parser = argparse.ArgumentParser(
+        prog="shell-utils",
+        description="shell_utils framework CLI — discover, inspect, run "
+                    "safely, diagnose and test the framework.")
+    parser.add_argument("--root", help="framework root (default: "
+                        "$SHELL_UTILS_HOME, this checkout, or ~/.shell_utils)")
+    parser.add_argument("--version", action="version",
+                        version=f"shell-utils {VERSION}")
+    sub = parser.add_subparsers(dest="command")
+
+    def common(p, cache=True):
+        p.add_argument("--json", action="store_true",
+                       help="machine-readable JSON on stdout")
+        if cache:
+            p.add_argument("--no-cache", action="store_true",
+                           help="ignore the catalogue cache")
+        return p
+
+    p = common(sub.add_parser("list", help="list catalogued entries"))
+    p.add_argument("--category")
+    p.add_argument("--risk", choices=sorted(RISK_PATTERNS))
+    p.add_argument("--language", choices=["bash", "zsh", "fish", "python", "sh"])
+    p.add_argument("--limit", type=int, default=0)
+    p.set_defaults(func=cmd_list)
+
+    p = common(sub.add_parser("search", help="search name/description/path"))
+    p.add_argument("query")
+    p.set_defaults(func=cmd_search)
+
+    p = common(sub.add_parser("show", help="inspect one entry"))
+    p.add_argument("name")
+    p.set_defaults(func=cmd_show)
+
+    p = common(sub.add_parser("run", help="run a script with safety gates"))
+    p.add_argument("name")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--yes", action="store_true",
+                   help="confirm destructive/privileged scripts")
+    p.add_argument("args", nargs=argparse.REMAINDER)
+    p.set_defaults(func=cmd_run)
+
+    p = common(sub.add_parser("catalog", help="full catalogue as JSON"))
+    p.set_defaults(func=lambda a, r: (print(json.dumps(
+        {"version": VERSION, "root": str(r),
+         "entries": catalog(r, not a.no_cache)},
+        ensure_ascii=False, indent=2)), EXIT_OK)[1])
+
+    p = common(sub.add_parser("doctor", help="diagnose the installation"))
+    p.set_defaults(func=cmd_doctor)
+
+    p = common(sub.add_parser("lint", help="syntax + shellcheck everything"))
+    p.add_argument("--no-shellcheck", action="store_true")
+    p.set_defaults(func=cmd_lint)
+
+    p = common(sub.add_parser("bench", help="measure loader startup time"))
+    p.add_argument("--rounds", type=int, default=3)
+    p.set_defaults(func=cmd_bench)
+
+    p = common(sub.add_parser("env", help="print environment setup lines"),
+               cache=False)
+    p.set_defaults(func=cmd_env)
+
+    p = common(sub.add_parser("completion", help="print shell completion"))
+    p.add_argument("shell", nargs="?", choices=["bash", "zsh", "fish"],
+                   help="shell to generate completion for")
+    p.set_defaults(func=cmd_completion)
+
+    p = common(sub.add_parser("new", help="scaffold a new script"),
+               cache=False)
+    p.add_argument("name")
+    p.add_argument("--lang", choices=sorted(TEMPLATES), default="bash")
+    p.set_defaults(func=cmd_new)
+
+    p = sub.add_parser("config", add_help=False,
+                       help="manage framework config files (delegates to shell-utils-configs)")
+    p.add_argument("args", nargs=argparse.REMAINDER,
+                   help="passed through: list|show|get|set|edit|init [name] ...")
+    p.set_defaults(func=cmd_config)
+
+    p = sub.add_parser("test", help="run the framework test suite")
+    p.set_defaults(func=cmd_test)
+
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return EXIT_USAGE
+    # `run` passes a leading -- through to the script; strip one separator.
+    if getattr(args, "args", None) and args.args[:1] == ["--"]:
+        args.args = args.args[1:]
+    return args.func(args, find_root(args.root))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        # Downstream closed the pipe (e.g. `| head`): not an error.
+        import os
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        sys.exit(0)

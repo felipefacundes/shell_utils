@@ -193,7 +193,7 @@ enable_permissions() {
         if head -c 2 "$file" | grep -q '^#!'; then
             chmod +x "$file"
         fi
-    done < <(find "$SHELL_UTILS_HOME/scripts" "$SHELL_UTILS_HOME/bin" \
+    done < <(find "$SHELL_UTILS_HOME/scripts" \
                   -type f -print0 2>/dev/null)
 }
 
@@ -253,9 +253,9 @@ main() {
     done
 
     say "shell_utils installed for: ${shells[*]}"
-    if [[ "$dry_run" == 0 && -x "$SHELL_UTILS_HOME/bin/shell-utils" ]]; then
+    if [[ "$dry_run" == 0 && -x "$SHELL_UTILS_HOME/scripts/shell-utils" ]]; then
         SHELL_UTILS_HOME="$SHELL_UTILS_HOME" \
-            "$SHELL_UTILS_HOME/bin/shell-utils" doctor || true
+            "$SHELL_UTILS_HOME/scripts/shell-utils" doctor || true
     fi
     if [[ "$launch" == 1 && "$dry_run" == 0 ]]; then
         exec "$shell_name"
