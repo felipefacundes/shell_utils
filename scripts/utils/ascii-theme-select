@@ -19,6 +19,128 @@ Capabilities:
 - Provides feedback and error messages to enhance user experience.
 DOCUMENTATION
 
+# --- i18n: en / pt / es by system language, English fallback --------------
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.not_installed]="Error: %s is not installed. Please install %s for this script to work."
+    [pt.not_installed]="Erro: %s não está instalado. Instale o %s para este script funcionar."
+    [es.not_installed]="Error: %s no está instalado. Instale %s para que este script funcione."
+    [en.theme_not_found]="Error: Theme file not found: %s"
+    [pt.theme_not_found]="Erro: arquivo do tema não encontrado: %s"
+    [es.theme_not_found]="Error: archivo del tema no encontrado: %s"
+    [en.usage]="Usage:"
+    [pt.usage]="Uso:"
+    [es.usage]="Uso:"
+    [en.example]="Example:"
+    [pt.example]="Exemplo:"
+    [es.example]="Ejemplo:"
+    [en.without_theme]="Without theme"
+    [pt.without_theme]="Sem tema"
+    [es.without_theme]="Sin tema"
+    [en.theme]="Theme"
+    [pt.theme]="Tema"
+    [es.theme]="Tema"
+    [en.finish_theme]="Finish Theme"
+    [pt.finish_theme]="Fim do Tema"
+    [es.finish_theme]="Fin del Tema"
+    [en.enter_q]="Enter 'q' to exit"
+    [pt.enter_q]="Digite 'q' para sair"
+    [es.enter_q]="Escriba 'q' para salir"
+    [en.note_ansi]="Note: You can also set a custom ANSI color directly with: %s ansi <code>"
+    [pt.note_ansi]="Nota: você também pode definir uma cor ANSI personalizada direto com: %s ansi <código>"
+    [es.note_ansi]="Nota: también puede definir un color ANSI personalizado directamente con: %s ansi <código>"
+    [en.bg_example]="Background example"
+    [pt.bg_example]="Exemplo de fundo"
+    [es.bg_example]="Ejemplo de fondo"
+    [en.text_example]="Text color example"
+    [pt.text_example]="Exemplo de cor do texto"
+    [es.text_example]="Ejemplo de color de texto"
+    [en.choose_theme]="Choose an ASCII theme from 0 to %s or 'n' for none:"
+    [pt.choose_theme]="Escolha um tema ASCII de 0 a %s ou 'n' para nenhum:"
+    [es.choose_theme]="Elija un tema ASCII de 0 a %s o 'n' para ninguno:"
+    [en.invalid_choice]="\"%s\" is an invalid choice! Enter a number from 0 to %s or 'n' for none!"
+    [pt.invalid_choice]="\"%s\" é uma escolha inválida! Digite um número de 0 a %s ou 'n' para nenhum!"
+    [es.invalid_choice]="\"%s\" es una opción inválida. Escriba un número de 0 a %s o 'n' para ninguno."
+    [en.theme_disabled]="Theme disabled"
+    [pt.theme_disabled]="Tema desativado"
+    [es.theme_disabled]="Tema desactivado"
+    [en.invalid_option]="Invalid option!"
+    [pt.invalid_option]="Opção inválida!"
+    [es.invalid_option]="¡Opción inválida!"
+    [en.choose_bg]="Choose a background color"
+    [pt.choose_bg]="Escolha uma cor de fundo"
+    [es.choose_bg]="Elija un color de fondo"
+    [en.choose_text]="Choose a text color"
+    [pt.choose_text]="Escolha uma cor de texto"
+    [es.choose_text]="Elija un color de texto"
+    [en.tip_ansi]="Tip: Set a custom ANSI color with: %s ansi 38;5;243"
+    [pt.tip_ansi]="Dica: defina uma cor ANSI personalizada com: %s ansi 38;5;243"
+    [es.tip_ansi]="Consejo: defina un color ANSI personalizado con: %s ansi 38;5;243"
+    [en.invalid_number]="Invalid number! Choose between %s and %s."
+    [pt.invalid_number]="Número inválido! Escolha entre %s e %s."
+    [es.invalid_number]="¡Número inválido! Elija entre %s y %s."
+    [en.choose_reader]="Choose display method:"
+    [pt.choose_reader]="Escolha o método de exibição:"
+    [es.choose_reader]="Elija el método de visualización:"
+    [en.reader_less]="less - Basic colors"
+    [pt.reader_less]="less - Cores básicas"
+    [es.reader_less]="less - Colores básicos"
+    [en.reader_ccat]="ccat - Syntax highlighting"
+    [pt.reader_ccat]="ccat - Destaque de sintaxe"
+    [es.reader_ccat]="ccat - Resaltado de sintaxis"
+    [en.reader_lolcat]="lolcat - Rainbow effect"
+    [pt.reader_lolcat]="lolcat - Efeito arco-íris"
+    [es.reader_lolcat]="lolcat - Efecto arcoíris"
+    [en.enter_reader]="Enter 0, 1, or 2:"
+    [pt.enter_reader]="Digite 0, 1 ou 2:"
+    [es.enter_reader]="Escriba 0, 1 o 2:"
+    [en.invalid_reader_choice]="Invalid option! Enter 0, 1, or 2."
+    [pt.invalid_reader_choice]="Opção inválida! Digite 0, 1 ou 2."
+    [es.invalid_reader_choice]="¡Opción inválida! Escriba 0, 1 o 2."
+    [en.invalid_theme]="Invalid theme! Use a number between 0 and %s or 'n'."
+    [pt.invalid_theme]="Tema inválido! Use um número entre 0 e %s ou 'n'."
+    [es.invalid_theme]="¡Tema inválido! Use un número entre 0 y %s o 'n'."
+    [en.invalid_color]="Invalid color! Use a number between 1 and %s."
+    [pt.invalid_color]="Cor inválida! Use um número entre 1 e %s."
+    [es.invalid_color]="¡Color inválido! Use un número entre 1 y %s."
+    [en.invalid_bg]="Invalid background! Use a number between 366 and %s or 1 for no color."
+    [pt.invalid_bg]="Fundo inválido! Use um número entre 366 e %s ou 1 para sem cor."
+    [es.invalid_bg]="¡Fondo inválido! Use un número entre 366 y %s o 1 para sin color."
+    [en.invalid_reader]="Invalid reader! Use 0, 1, or 2."
+    [pt.invalid_reader]="Leitor inválido! Use 0, 1 ou 2."
+    [es.invalid_reader]="¡Lector inválido! Use 0, 1 o 2."
+    [en.ansi_set]="ANSI color set: ASCII Theme Color ANSI = %s"
+    [pt.ansi_set]="Cor ANSI definida: ASCII Theme Color ANSI = %s"
+    [es.ansi_set]="Color ANSI definido: ASCII Theme Color ANSI = %s"
+    [en.ansi_invalid]="Invalid ANSI code: %s (use numbers separated by ';', each 0-255; e.g. 91, 38;5;243, 1;38;2;174;255;0)"
+    [pt.ansi_invalid]="Código ANSI inválido: %s (use números separados por ';', cada um de 0 a 255; ex.: 91, 38;5;243, 1;38;2;174;255;0)"
+    [es.ansi_invalid]="Código ANSI inválido: %s (use números separados por ';', cada uno de 0 a 255; ej.: 91, 38;5;243, 1;38;2;174;255;0)"
+    [en.ansi_usage]="Usage: %s ansi <code>   (common, 256-color or true color; 0 returns to the indexed palette)"
+    [pt.ansi_usage]="Uso: %s ansi <código>   (cor comum, 256 cores ou true color; 0 volta à paleta indexada)"
+    [es.ansi_usage]="Uso: %s ansi <código>   (color común, 256 colores o true color; 0 vuelve a la paleta indexada)"
+    [en.unknown_command]="Unknown command: %s"
+    [pt.unknown_command]="Comando desconhecido: %s"
+    [es.unknown_command]="Comando desconocido: %s"
+    [en.use_help]="Use '%s help' for available commands."
+    [pt.use_help]="Use '%s help' para ver os comandos disponíveis."
+    [es.use_help]="Use '%s help' para ver los comandos disponibles."
+    [en.invalid_secondary]="\"%s\" is an invalid option! Use only numbers or 'n' for no theme."
+    [pt.invalid_secondary]="\"%s\" é uma opção inválida! Use apenas números ou 'n' para sem tema."
+    [es.invalid_secondary]="\"%s\" es una opción inválida. Use solo números o 'n' para sin tema."
+)
+
+# msg <key> [args...] — print the localized message, English fallback.
+msg() {
+    local key="$1"; shift
+    # shellcheck disable=SC2059 # format strings are ours, from MESSAGES
+    printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"
+}
+
 # shellcheck source=/dev/null
 source ~/.shell_utils/variables/shell_colors.sh
 # shellcheck source=/dev/null
@@ -55,7 +177,7 @@ create_config_file() {
     fi
     
     if [[ ! -f "${CONFIG_FILE}" ]]; then
-        cat > "${CONFIG_FILE}" << 'EOF'
+        cat >| "${CONFIG_FILE}" << 'EOF'
 # ASCII Theme Manager Configuration
 # Choose a theme number or 'n' for no theme.
 ASCII Theme Index = 8
@@ -150,7 +272,7 @@ check_dependencies() {
     # Always need less
     if ! command -v less &>/dev/null; then
         clear 2>/dev/null || true
-        echo -e "${shell_color_palette[bred]}Error: less is not installed. Please install less for this script to work.${shell_color_palette[color_off]}"
+        echo -e "${shell_color_palette[bred]}$(msg not_installed less less)${shell_color_palette[color_off]}"
         exit 1
     fi
     
@@ -159,14 +281,14 @@ check_dependencies() {
         2)
             if ! command -v lolcat &>/dev/null; then
                 clear 2>/dev/null || true
-                echo -e "${shell_color_palette[bred]}Error: lolcat is not installed. Please install lolcat for this script to work.${shell_color_palette[color_off]}"
+                echo -e "${shell_color_palette[bred]}$(msg not_installed lolcat lolcat)${shell_color_palette[color_off]}"
                 exit 1
             fi
             ;;
         1)
             if ! command -v ccat &>/dev/null; then
                 clear 2>/dev/null || true
-                echo -e "${shell_color_palette[bred]}Error: ccat is not installed. Please install ccat for this script to work.${shell_color_palette[color_off]}"
+                echo -e "${shell_color_palette[bred]}$(msg not_installed ccat ccat)${shell_color_palette[color_off]}"
                 exit 1
             fi
             ;;
@@ -189,7 +311,7 @@ load_ascii_art_theme() {
         local theme_file="${ascii_theme_list[${list_index}]}"
 
         if [[ ! -f "${theme_file}" ]]; then
-            echo -e "${shell_color_palette[bred]}Error: Theme file not found: ${theme_file}${shell_color_palette[color_off]}"
+            echo -e "${shell_color_palette[bred]}$(msg theme_not_found "${theme_file}")${shell_color_palette[color_off]}"
             return 1
         fi
         
@@ -251,22 +373,22 @@ print_theme_list() {
     local number=0
     local theme_count; theme_count=$(calculate_list_lengths | head -1)
     
-    echo -e "${shell_color_palette[byellow]}Usage:${shell_color_palette[color_off]}\n"
-    echo -e "${shell_color_palette[cyan]}Example:${shell_color_palette[color_off]}"
+    echo -e "${shell_color_palette[byellow]}$(msg usage)${shell_color_palette[color_off]}\n"
+    echo -e "${shell_color_palette[cyan]}$(msg example)${shell_color_palette[color_off]}"
     echo -e "${shell_color_palette[bwhite_on_black]}${0##*/} theme 1${shell_color_palette[color_off]}\n"
-    echo 'n)    Without theme'
+    echo "n)    $(msg without_theme)"
     echo
 
     for list in "${ascii_theme_list[@]}"; do
         echo -e "\n╔══════════════════════════════════════════════════════╗"
-        echo -e "║   ${shell_color_palette[bcyan]}Theme ${number}: ${list##*/}${shell_color_palette[color_off]}"
+        echo -e "║   ${shell_color_palette[bcyan]}$(msg theme) ${number}: ${list##*/}${shell_color_palette[color_off]}"
         echo "╚══════════════════════════════════════════════════════╝"
         cat "${ascii_theme_list[${number}]}"
-        echo -e "\n═ ═════════════════ Finish Theme ═════════════════════ ═\n"
+        echo -e "\n═ ═════════════════ $(msg finish_theme) ═════════════════════ ═\n"
         number=$((number + 1)) || true
     done
 
-    echo -e "\n${shell_color_palette[bred]}Enter 'q' to exit${shell_color_palette[color_off]}\n"
+    echo -e "\n${shell_color_palette[bred]}$(msg enter_q)${shell_color_palette[color_off]}\n"
 }
 
 print_color_list() {
@@ -274,8 +396,8 @@ print_color_list() {
     local start="$2"
     local end="$3"
     
-    echo -e "${shell_color_palette[byellow]}Usage:${shell_color_palette[color_off]}\n"
-    echo -e "${shell_color_palette[cyan]}Example:${shell_color_palette[color_off]}"
+    echo -e "${shell_color_palette[byellow]}$(msg usage)${shell_color_palette[color_off]}\n"
+    echo -e "${shell_color_palette[cyan]}$(msg example)${shell_color_palette[color_off]}"
     
     if [[ "${type}" == "background" ]]; then
         echo -e "${shell_color_palette[bgreen_on_black]}${0##*/} background 367${shell_color_palette[color_off]}\n"
@@ -283,9 +405,8 @@ print_color_list() {
         echo -e "${shell_color_palette[bgreen_on_black]}${0##*/} color 41${shell_color_palette[color_off]}\n"
     fi
     
-    echo -e "${shell_color_palette[bcyan]}Note:${shell_color_palette[color_off]} You can also set a custom ANSI color"
-    echo -e "      directly in the config file: ${CONFIG_FILE}"
-    echo -e "      Example: ASCII Theme Color ANSI = 38;5;243"
+    echo -e "${shell_color_palette[bcyan]}$(msg note_ansi "${0##*/}")${shell_color_palette[color_off]}"
+    echo -e "      ASCII Theme Color ANSI = 38;5;243"
     echo
     
     local number=0
@@ -293,14 +414,14 @@ print_color_list() {
         number=$((number + 1)) || true
         if [[ "${number}" -ge "${start}" ]] && [[ "${number}" -le "${end}" ]]; then
             if [[ "${type}" == "background" ]]; then
-                echo -e "${number})    ${color_value}Background example${shell_color_palette[color_off]}"
+                echo -e "${number})    ${color_value}$(msg bg_example)${shell_color_palette[color_off]}"
             else
-                echo -e "${number})    ${color_value}Text color example${shell_color_palette[color_off]}"
+                echo -e "${number})    ${color_value}$(msg text_example)${shell_color_palette[color_off]}"
             fi
         fi
     done
     
-    echo -e "\n${shell_color_palette[bred]}Enter 'q' to exit${shell_color_palette[color_off]}\n"
+    echo -e "\n${shell_color_palette[bred]}$(msg enter_q)${shell_color_palette[color_off]}\n"
 }
 
 # ============================================
@@ -313,7 +434,7 @@ interactive_theme_selection() {
         clear 2>/dev/null || true
         print_theme_list | less -Ri
         
-        echo -e "\n${shell_color_palette[byellow]}Choose an ASCII theme from 0 to ${theme_count} or 'n' for none:${shell_color_palette[color_off]}\n"
+        echo -e "\n${shell_color_palette[byellow]}$(msg choose_theme "${theme_count}")${shell_color_palette[color_off]}\n"
         read -r choice
         
         case "${choice}" in
@@ -332,7 +453,7 @@ interactive_theme_selection() {
             n|N)
                 sed -i "/^ASCII Theme Index = /cASCII Theme Index = n" "${CONFIG_FILE}"
                 clear 2>/dev/null || true
-                echo -e "${shell_color_palette[bgreen]}Theme disabled${shell_color_palette[color_off]}"
+                echo -e "${shell_color_palette[bgreen]}$(msg theme_disabled)${shell_color_palette[color_off]}"
                 break
                 ;;
             q|Q)
@@ -340,7 +461,7 @@ interactive_theme_selection() {
                 ;;
             *)
                 clear 2>/dev/null || true
-                echo -e "${shell_color_palette[bred]}Invalid option!${shell_color_palette[color_off]}"
+                echo -e "${shell_color_palette[bred]}$(msg invalid_option)${shell_color_palette[color_off]}"
                 sleep 2
                 ;;
         esac
@@ -355,11 +476,11 @@ interactive_color_selection() {
     if [[ "${type}" == "background" ]]; then
         start=366
         end="${color_count}"
-        prompt="Choose a background color"
+        prompt="$(msg choose_bg)"
     else
         start=1
         end="${color_count}"
-        prompt="Choose a text color"
+        prompt="$(msg choose_text)"
     fi
     
     while true; do
@@ -367,8 +488,7 @@ interactive_color_selection() {
         print_color_list "${type}" "${start}" "${end}" | less -R
         
         echo -e "\n${shell_color_palette[byellow]}${prompt} (${start}-${end}):${shell_color_palette[color_off]}\n"
-        echo -e "${shell_color_palette[cyan]}Tip:${shell_color_palette[color_off]} Set custom ANSI color in ${CONFIG_FILE}"
-        echo -e "     ASCII Theme Color ANSI = 38;5;243 (for color 243)\n"
+        echo -e "${shell_color_palette[cyan]}$(msg tip_ansi "${0##*/}")${shell_color_palette[color_off]}\n"
         read -r choice
         
         case "${choice}" in
@@ -381,7 +501,7 @@ interactive_color_selection() {
                     break
                 else
                     clear 2>/dev/null || true
-                    echo -e "${shell_color_palette[bred]}Invalid number! Choose between ${start} and ${end}.${shell_color_palette[color_off]}"
+                    echo -e "${shell_color_palette[bred]}$(msg invalid_number "${start}" "${end}")${shell_color_palette[color_off]}"
                     sleep 2
                     clear
                 fi
@@ -391,7 +511,7 @@ interactive_color_selection() {
                 ;;
             *)
                 clear 2>/dev/null || true
-                echo -e "${shell_color_palette[bred]}Invalid option!${shell_color_palette[color_off]}"
+                echo -e "${shell_color_palette[bred]}$(msg invalid_option)${shell_color_palette[color_off]}"
                 sleep 2
                 ;;
         esac
@@ -401,11 +521,11 @@ interactive_color_selection() {
 interactive_reader_selection() {
     while true; do
         clear 2>/dev/null || true
-        echo -e "${shell_color_palette[byellow]}Choose display method:${shell_color_palette[color_off]}"
-        echo -e "\n0) less - Basic colors"
-        echo "1) ccat - Syntax highlighting"
-        echo "2) lolcat - Rainbow effect"
-        echo -e "\n${shell_color_palette[byellow]}Enter 0, 1, or 2:${shell_color_palette[color_off]}\n"
+        echo -e "${shell_color_palette[byellow]}$(msg choose_reader)${shell_color_palette[color_off]}"
+        echo -e "\n0) $(msg reader_less)"
+        echo "1) $(msg reader_ccat)"
+        echo "2) $(msg reader_lolcat)"
+        echo -e "\n${shell_color_palette[byellow]}$(msg enter_reader)${shell_color_palette[color_off]}\n"
         read -r choice
         
         case "${choice}" in
@@ -419,7 +539,7 @@ interactive_reader_selection() {
                 ;;
             *)
                 clear 2>/dev/null || true
-                echo -e "${shell_color_palette[bred]}Invalid option! Enter 0, 1, or 2.${shell_color_palette[color_off]}"
+                echo -e "${shell_color_palette[bred]}$(msg invalid_reader_choice)${shell_color_palette[color_off]}"
                 sleep 2
                 ;;
         esac
@@ -434,12 +554,12 @@ change_reader() {
     
     # Check dependencies before changing
     if [[ "${new_reader}" == 2 ]] && ! command -v lolcat &>/dev/null; then
-        echo -e "${shell_color_palette[bred]}Error: lolcat is not installed. Please install lolcat first.${shell_color_palette[color_off]}"
+        echo -e "${shell_color_palette[bred]}$(msg not_installed lolcat lolcat)${shell_color_palette[color_off]}"
         sleep 2
         display_current_theme
         return 1
     elif [[ "${new_reader}" == 1 ]] && ! command -v ccat &>/dev/null; then
-        echo -e "${shell_color_palette[bred]}Error: ccat is not installed. Please install ccat first.${shell_color_palette[color_off]}"
+        echo -e "${shell_color_palette[bred]}$(msg not_installed ccat ccat)${shell_color_palette[color_off]}"
         sleep 2
         display_current_theme
         return 1
@@ -502,7 +622,7 @@ handle_theme() {
         sed -i "/^ASCII Theme Index = /cASCII Theme Index = ${secondary_argument}" "${CONFIG_FILE}"
         display_current_theme
     else
-        echo -e "${shell_color_palette[bred]}Invalid theme! Use a number between 0 and ${theme_count} or 'n'.${shell_color_palette[color_off]}"
+        echo -e "${shell_color_palette[bred]}$(msg invalid_theme "${theme_count}")${shell_color_palette[color_off]}"
         return 1
     fi
 }
@@ -520,7 +640,7 @@ handle_color() {
         sed -i "/^ASCII Theme Color ANSI = /cASCII Theme Color ANSI = 0" "${CONFIG_FILE}"
         display_current_theme
     else
-        echo -e "${shell_color_palette[bred]}Invalid color! Use a number between 1 and ${color_count}.${shell_color_palette[color_off]}"
+        echo -e "${shell_color_palette[bred]}$(msg invalid_color "${color_count}")${shell_color_palette[color_off]}"
         return 1
     fi
 }
@@ -541,7 +661,7 @@ handle_background() {
         sed -i "/^ASCII Theme Color ANSI = /cASCII Theme Color ANSI = 0" "${CONFIG_FILE}"
         display_current_theme
     else
-        echo -e "${shell_color_palette[bred]}Invalid background! Use a number between 366 and ${color_count} or 1 for no color.${shell_color_palette[color_off]}"
+        echo -e "${shell_color_palette[bred]}$(msg invalid_bg "${color_count}")${shell_color_palette[color_off]}"
         return 1
     fi
 }
@@ -555,9 +675,42 @@ handle_reader() {
         change_reader "${secondary_argument}"
         display_current_theme
     else
-        echo -e "${shell_color_palette[bred]}Invalid reader! Use 0, 1, or 2.${shell_color_palette[color_off]}"
+        echo -e "${shell_color_palette[bred]}$(msg invalid_reader)${shell_color_palette[color_off]}"
         return 1
     fi
+}
+
+handle_ansi() {
+    # ascii-theme-select ansi <code> — write any ANSI color directly:
+    # common (91), 256-color (38;5;243) or true color (1;38;2;174;255;0).
+    # No code shows the examples, as 'ansi' did before.
+    if [[ -z "${secondary_argument}" ]]; then
+        show_ansi_example
+        return 0
+    fi
+    local code="${secondary_argument}"
+    if [[ ! "${code}" =~ ^[0-9]+(\;[0-9]+)*$ ]]; then
+        echo -e "${shell_color_palette[bred]}$(msg ansi_invalid "${code}")${shell_color_palette[color_off]}" >&2
+        echo -e "${shell_color_palette[byellow]}$(msg ansi_usage "${0##*/}")${shell_color_palette[color_off]}" >&2
+        return 1
+    fi
+    local part
+    local IFS=';'
+    for part in ${code}; do
+        if (( part > 255 )); then
+            echo -e "${shell_color_palette[bred]}$(msg ansi_invalid "${code}")${shell_color_palette[color_off]}" >&2
+            return 1
+        fi
+    done
+    unset IFS
+    if grep -q "^ASCII Theme Color ANSI = " "${CONFIG_FILE}"; then
+        sed -i "/^ASCII Theme Color ANSI = /cASCII Theme Color ANSI = ${code}" "${CONFIG_FILE}"
+    else
+        printf 'ASCII Theme Color ANSI = %s\n' "${code}" >> "${CONFIG_FILE}"
+    fi
+    color_ansi="${code}"
+    echo -e "\033[${code}m$(msg ansi_set "${code}")${shell_color_palette[color_off]}"
+    display_current_theme
 }
 
 show_help() {
@@ -580,6 +733,7 @@ ${shell_color_palette[bblack_on_white]}background, b [n] - Set background color 
 ${shell_color_palette[bblack_on_white]}reader .......... - Interactive reader selection${shell_color_palette[color_off]}
 ${shell_color_palette[bblack_on_white]}reader [n] ...... - Set reader to n (0=less, 1=ccat, 2=lolcat)${shell_color_palette[color_off]}
 ${shell_color_palette[bblack_on_white]}reload, r ....... - Reload current theme${shell_color_palette[color_off]}
+${shell_color_palette[bblack_on_white]}ansi [code] ..... - Set custom ANSI color (91, 38;5;243, 1;38;2;174;255;0)${shell_color_palette[color_off]}
 ${shell_color_palette[bblack_on_white]}ansi-example .... - Show how to set custom ANSI color${shell_color_palette[color_off]}
 
 ${shell_color_palette[bblack_on_cyan]}Custom ANSI Color:${shell_color_palette[color_off]}
@@ -607,6 +761,7 @@ ${shell_color_palette[bblack_on_white]}${0##*/} theme 12 ...... - Select theme 1
 ${shell_color_palette[bblack_on_white]}${0##*/} theme n ....... - Disable theme${shell_color_palette[color_off]}
 ${shell_color_palette[bblack_on_white]}${0##*/} color 41 ...... - Set color to 41${shell_color_palette[color_off]}
 ${shell_color_palette[bblack_on_white]}${0##*/} reader 2 ...... - Use lolcat display${shell_color_palette[color_off]}
+${shell_color_palette[bblack_on_white]}${0##*/} ansi 1;38;2;174;255;0 - Set true color ANSI (any common/256/true color code)${shell_color_palette[color_off]}
 ${shell_color_palette[bblack_on_white]}${0##*/} ansi-example .. - Show ANSI color examples${shell_color_palette[color_off]}
 EOF
 }
@@ -624,12 +779,13 @@ main() {
     fi
     
     # Secondary argument validation
-    if [[ -n "${secondary_argument}" ]] && \
+    if [[ "${primary_argument}" != "ansi" ]] && \
+       [[ -n "${secondary_argument}" ]] && \
        [[ "${secondary_argument}" != "n" ]] && \
        [[ "${secondary_argument}" =~ ^[[:alpha:]]+$ ]]; then
         clear 2>/dev/null || true
-        echo -e "${shell_color_palette[bred]}\"${secondary_argument}\" is an invalid option! Use only numbers or 'n' for no theme.${shell_color_palette[color_off]}"
-        echo -e "${shell_color_palette[byellow]}Example: ${0##*/} theme n${shell_color_palette[color_off]}"
+        echo -e "${shell_color_palette[bred]}$(msg invalid_secondary "${secondary_argument}")${shell_color_palette[color_off]}"
+        echo -e "${shell_color_palette[byellow]}$(msg example) ${0##*/} theme n${shell_color_palette[color_off]}"
         sleep 2
         display_current_theme
         exit 1
@@ -652,15 +808,18 @@ main() {
         r|reload)
             display_current_theme
             ;;
-        ansi-example|ansi)
+        ansi)
+            handle_ansi
+            ;;
+        ansi-example)
             show_ansi_example
             ;;
         -h|--help|h|help)
             show_help
             ;;
         *)
-            echo -e "${shell_color_palette[bred]}Unknown command: ${primary_argument}${shell_color_palette[color_off]}"
-            echo -e "${shell_color_palette[byellow]}Use '${0##*/} help' for available commands.${shell_color_palette[color_off]}"
+            echo -e "${shell_color_palette[bred]}$(msg unknown_command "${primary_argument}")${shell_color_palette[color_off]}"
+            echo -e "${shell_color_palette[byellow]}$(msg use_help "${0##*/}")${shell_color_palette[color_off]}"
             exit 1
             ;;
     esac
