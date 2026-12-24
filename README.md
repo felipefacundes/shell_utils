@@ -18,7 +18,7 @@
 ## 🌟 Overview
 
 Shell Utils is a framework for **Bash, Zsh and Fish** built over many
-years: **439 scripts**, **2,634 aliases**, functions, environment
+years: **443 scripts**, **2,634 aliases**, functions, environment
 variables, completions, tutorials and ASCII-art themes — **3,779
 catalogued entries** in total. Version 2.0 rebuilds the core so the
 whole collection is safe to load at every shell startup and easy to
@@ -167,13 +167,55 @@ Drop a `function.sh`/`function.fish` in the matching folder and it is
 loaded on the next shell start — deterministically, and a broken file
 is reported by name instead of killing your shell.
 
+## 🤖 Automation & AI projects
+
+Shell Utils is not only a shell framework — it is also a working
+toolbox of **automation and AI pipelines** built and used daily.
+Highlights, all in `scripts/` and discoverable with
+`shell-utils search <term>`:
+
+- **Voice cloning & TTS** — `tts-voice-cloner`,
+  `tts-voice-cloner-f5tts` and `tts-voice-cloner-GPT-SoVITS` clone a
+  voice from samples; `text2audio-piper-tts`, `clipboard2tts` and the
+  `piper-tts-module-*-setup` scripts set up fast local Piper TTS.
+- **Speech-to-text** — `audio2text-whisper.py`,
+  `audio2text-with-whisper-cli` and `audio2text-whisper-loop-all`
+  transcribe audio with Whisper, including batch/loop modes.
+- **Image AI** — background removal with rembg and remove.bg
+  (`autoremove-background-*`, `backgroundremover`, `rembg`),
+  `enhanced-image`, `upscale` and `video-upscale-with-anime4k` for
+  AI upscaling of images and video.
+- **OCR & documents** — `ocr-shell`, `pdf-ocr` and `img2pdfocr`
+  turn images and PDFs into text.
+- **Game-dev automation** — `spritesheet-generator` and
+  `spritesheet-slicer` build and slice sprite sheets,
+  `video2sprite` extracts sprites from video, and the `godot-*`
+  scripts automate Godot project backup, cache cleanup and repair.
+- **Everyday automation** — hundreds of scripts for media
+  conversion, downloads, system maintenance, window-manager control
+  and file organization, each with `--help`, confirmation on
+  destructive actions and risk labels in the catalog.
+
+Because every entry is catalogued with description, tags and risk
+level, AI agents can discover and drive these pipelines safely:
+`shell-utils search whisper --json`, `shell-utils show
+tts-voice-cloner`, `shell-utils run <name> --yes`.
+
+Messages in the framework's own scripts follow the system language
+— **English, Portuguese and Spanish** (`declare -A MESSAGES` with a
+`case` on `LC_ALL`/`LC_MESSAGES`/`LANG`, English fallback).
+
+The ASCII theme manager accepts any ANSI color directly:
+`ascii-theme-select ansi 1;38;2;174;255;0` (common, 256-color or
+true color), written straight to its config.
+
 ## 🎛️ Opt-in extras
 
 Nothing below runs unless you set the variable:
 
 | Variable | Effect |
 |---|---|
-| `SHELL_UTILS_AUTO_UPDATE=1` | update check (interval first, then network; local changes saved as a patch before any reset) |
+| auto-update (config) | the loader calls `shell-utils-update` with no arguments; it auto-creates `~/.config/shell_utils/shell_utils_update.conf` enabled (`SHELL_UTILS_AUTO_UPDATE=1`, `UPDATE_CHECK_INTERVAL=21600`, `SHELL_UTILS_AUTO_BACKUP=1`), checks the interval before any network, keeps the core pure and saves local changes as patch/tarball backups first; set `SHELL_UTILS_AUTO_UPDATE=0` in the config to disable |
 | `SHELL_UTILS_ASCII=1` | ASCII-art greeting |
 | `SHELL_UTILS_HISTORY_SECURITY=1` | mask secrets in shell history |
 | `SHELL_UTILS_SMARTCD=1` | smartcd integration (zsh) |

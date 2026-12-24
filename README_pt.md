@@ -171,6 +171,49 @@ Coloque um `function.sh`/`function.fish` na pasta correspondente e
 ele carrega na próxima abertura do shell — deterministicamente, e um
 arquivo quebrado é reportado pelo nome em vez de matar seu shell.
 
+## 🤖 Automação e projetos de IA
+
+O Shell Utils não é só um framework de shell — é também uma caixa de
+ferramentas viva de **automação e pipelines de IA**, construída e
+usada no dia a dia. Destaques, todos em `scripts/` e encontráveis com
+`shell-utils search <termo>`:
+
+- **Clonagem de voz e TTS** — `tts-voice-cloner`,
+  `tts-voice-cloner-f5tts` e `tts-voice-cloner-GPT-SoVITS` clonam
+  uma voz a partir de amostras; `text2audio-piper-tts`,
+  `clipboard2tts` e os `piper-tts-module-*-setup` configuram o
+  Piper TTS local e rápido.
+- **Fala para texto** — `audio2text-whisper.py`,
+  `audio2text-with-whisper-cli` e `audio2text-whisper-loop-all`
+  transcrevem áudio com Whisper, incluindo modos em lote/loop.
+- **IA de imagem** — remoção de fundo com rembg e remove.bg
+  (`autoremove-background-*`, `backgroundremover`, `rembg`),
+  `enhanced-image`, `upscale` e `video-upscale-with-anime4k` para
+  upscale de imagens e vídeo com IA.
+- **OCR e documentos** — `ocr-shell`, `pdf-ocr` e `img2pdfocr`
+  transformam imagens e PDFs em texto.
+- **Automação para gamedev** — `spritesheet-generator` e
+  `spritesheet-slicer` geram e fatiam spritesheets, `video2sprite`
+  extrai sprites de vídeo, e os scripts `godot-*` automatizam
+  backup, limpeza de cache e reparo de projetos Godot.
+- **Automação do dia a dia** — centenas de scripts de conversão de
+  mídia, downloads, manutenção do sistema, controle de gerenciador
+  de janelas e organização de arquivos, cada um com `--help`,
+  confirmação em ações destrutivas e rótulo de risco no catálogo.
+
+Como cada entrada é catalogada com descrição, tags e nível de
+risco, agentes de IA podem descobrir e operar esses pipelines com
+segurança: `shell-utils search whisper --json`, `shell-utils show
+tts-voice-cloner`, `shell-utils run <nome> --yes`.
+
+As mensagens dos scripts do próprio framework seguem o idioma do
+sistema — **inglês, português e espanhol** (`declare -A MESSAGES`
+com `case` em `LC_ALL`/`LC_MESSAGES`/`LANG`, fallback em inglês).
+
+O gerenciador de temas ASCII aceita qualquer cor ANSI direto:
+`ascii-theme-select ansi 1;38;2;174;255;0` (comum, 256 cores ou
+true color), gravada direto na config dele.
+
 ## 🎛️ Extras opt-in
 
 Nada abaixo roda sem você definir a variável:

@@ -171,6 +171,48 @@ Coloca un `function.sh`/`function.fish` en la carpeta correspondiente
 y cargará en el próximo inicio del shell — determinísticamente, y un
 archivo roto se reporta por nombre en vez de matar tu shell.
 
+## 🤖 Automatización y proyectos de IA
+
+Shell Utils no es solo un framework de shell: también es una caja de
+herramientas viva de **automatización y pipelines de IA**, construida
+y usada a diario. Destacados, todos en `scripts/` y localizables con
+`shell-utils search <término>`:
+
+- **Clonación de voz y TTS** — `tts-voice-cloner`,
+  `tts-voice-cloner-f5tts` y `tts-voice-cloner-GPT-SoVITS` clonan
+  una voz desde muestras; `text2audio-piper-tts`, `clipboard2tts` y
+  los `piper-tts-module-*-setup` configuran Piper TTS local y rápido.
+- **Voz a texto** — `audio2text-whisper.py`,
+  `audio2text-with-whisper-cli` y `audio2text-whisper-loop-all`
+  transcriben audio con Whisper, incluidos modos por lotes/en bucle.
+- **IA de imagen** — eliminación de fondo con rembg y remove.bg
+  (`autoremove-background-*`, `backgroundremover`, `rembg`),
+  `enhanced-image`, `upscale` y `video-upscale-with-anime4k` para
+  upscale de imágenes y video con IA.
+- **OCR y documentos** — `ocr-shell`, `pdf-ocr` e `img2pdfocr`
+  convierten imágenes y PDF en texto.
+- **Automatización para gamedev** — `spritesheet-generator` y
+  `spritesheet-slicer` generan y cortan spritesheets, `video2sprite`
+  extrae sprites de video, y los scripts `godot-*` automatizan
+  backup, limpieza de caché y reparación de proyectos Godot.
+- **Automatización diaria** — cientos de scripts de conversión de
+  medios, descargas, mantenimiento del sistema, control del gestor
+  de ventanas y organización de archivos, cada uno con `--help`,
+  confirmación en acciones destructivas y etiqueta de riesgo.
+
+Como cada entrada está catalogada con descripción, etiquetas y nivel
+de riesgo, los agentes de IA pueden descubrir y operar estos
+pipelines con seguridad: `shell-utils search whisper --json`,
+`shell-utils show tts-voice-cloner`, `shell-utils run <nombre> --yes`.
+
+Los mensajes de los scripts del framework siguen el idioma del
+sistema: **inglés, portugués y español** (`declare -A MESSAGES` con
+`case` en `LC_ALL`/`LC_MESSAGES`/`LANG`, respaldo en inglés).
+
+El gestor de temas ASCII acepta cualquier color ANSI directo:
+`ascii-theme-select ansi 1;38;2;174;255;0` (común, 256 colores o
+true color), guardado directamente en su configuración.
+
 ## 🎛️ Extras opt-in
 
 Nada de esto corre sin que definas la variable:
