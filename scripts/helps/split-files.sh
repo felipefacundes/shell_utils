@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 split_files() {
     cat <<EOF
     # Portugês:

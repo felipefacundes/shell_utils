@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 recent_files()
 {
 	local md=~/.shell_utils/scripts/markdown-reader

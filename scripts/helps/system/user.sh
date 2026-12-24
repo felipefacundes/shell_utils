@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 default_user() {
     cat <<'EOF'
 # What is my default user

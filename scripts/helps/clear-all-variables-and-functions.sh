@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 clear_all_variables_and_functions() {
     cat <<'EOF'
 # clear all variables and functions

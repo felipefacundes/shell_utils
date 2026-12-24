@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 dns_adguard() {
 cat <<'EOF' | less -i -R
 # dns adguard

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 ffmpeg_full_flags()
 {
 echo "$(cat <<'EOF'

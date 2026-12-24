@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 im_options() {
 echo "
 # An educational aid that provides a list of useful examples for manipulating images using ImageMagick's convert command. | Uma ajuda educativa que fornece uma lista de exemplos úteis para manipulação de imagens utilizando o comando convert do ImageMagick

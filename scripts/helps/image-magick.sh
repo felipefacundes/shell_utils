@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 remove_background() {
 	cat <<-'EOF'
 	# remove background with image magick ( ImageMagick )

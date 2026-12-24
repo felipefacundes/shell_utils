@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 complete_bash() {
     cat <<-'EOF'
 	# Bash Completion System - Complete reference guide for the bash completion system, 

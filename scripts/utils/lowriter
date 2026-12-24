@@ -10,6 +10,23 @@
 # License: GPLv3 · Credits: Felipe Facundes
 set -uo pipefail
 
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.not_found]="lowriter: LibreOffice Writer binary not found; install LibreOffice\n"
+    [pt.not_found]="lowriter: binário do LibreOffice Writer não encontrado; instale o LibreOffice\n"
+    [es.not_found]="lowriter: binario de LibreOffice Writer no encontrado; instale LibreOffice\n"
+    [en.unsupported]="lowriter: warning: unsupported extension for auto-create: %s\n"
+    [pt.unsupported]="lowriter: aviso: extensão não suportada para criação automática: %s\n"
+    [es.unsupported]="lowriter: aviso: extensión no soportada para creación automática: %s\n"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
+
+
 self_dir="$(cd "$(dirname "$0")" && pwd)"
 real_lowriter=""
 IFS=: read -r -a path_dirs <<< "$PATH"
@@ -22,7 +39,7 @@ for dir in "${path_dirs[@]}" /usr/bin /usr/local/bin; do
     fi
 done
 [[ -n "$real_lowriter" ]] || {
-    echo 'lowriter: LibreOffice Writer binary not found; install LibreOffice' >&2
+    msg not_found >&2
     exit 1
 }
 
@@ -38,7 +55,7 @@ for file in "$@"; do
             case "${ext,,}" in
                 txt|odt|doc|docx|rtf|html|xml|ott|fodt|ods|xls|xlsx|odp|ppt|pptx|md)
                     touch "$file" && created_files+=("$file") ;;
-                *) echo "lowriter: warning: unsupported extension for auto-create: $file" >&2 ;;
+                *) msg unsupported "$file" >&2 ;;
             esac
         fi
     fi

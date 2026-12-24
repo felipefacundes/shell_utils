@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 wipefs_with_dd() {
 echo '
 # wipefs with dd

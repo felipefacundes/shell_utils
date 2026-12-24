@@ -6,24 +6,58 @@
 # existing archive without --force. Paths are stored relative.
 # License: GPLv3 · Credits: Felipe Facundes
 set -euo pipefail
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown]="tar-it: unknown option: %s
+"
+    [pt.unknown]="tar-it: opção desconhecida: %s
+"
+    [es.unknown]="tar-it: opción desconocida: %s
+"
+    [en.usage]="Usage: %s [--force] PATH
+"
+    [pt.usage]="Uso: %s [--force] CAMINHO
+"
+    [es.usage]="Uso: %s [--force] RUTA
+"
+    [en.not_found]="tar-it: not found: %s
+"
+    [pt.not_found]="tar-it: não encontrado: %s
+"
+    [es.not_found]="tar-it: no encontrado: %s
+"
+    [en.exists]="tar-it: %s already exists (use --force to overwrite)
+"
+    [pt.exists]="tar-it: %s já existe (use --force para sobrescrever)
+"
+    [es.exists]="tar-it: %s ya existe (use --force para sobrescribir)
+"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
 force=0
 target=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --force|-f) force=1; shift ;;
         -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        -*) echo "tar-it: unknown option: $1" >&2; exit 2 ;;
+        -*) msg unknown "$1" >&2; exit 2 ;;
         *) target="$1"; shift ;;
     esac
 done
-[[ -n "$target" ]] || { echo "Usage: ${0##*/} [--force] PATH" >&2; exit 2; }
+[[ -n "$target" ]] || { msg usage "${0##*/}" >&2; exit 2; }
 target="${target%/}"
 [[ -e "$target" || -L "$target" ]] || {
-    echo "tar-it: not found: $target" >&2; exit 1; }
+    msg not_found "$target" >&2; exit 1; }
 base="$(basename "$target")"
 archive="${base}.tar"
 if [[ -e "$archive" && "$force" != 1 ]]; then
-    echo "tar-it: $archive already exists (use --force to overwrite)" >&2
+    msg exists "$archive" >&2
     exit 1
 fi
 parent="$(dirname "$target")"

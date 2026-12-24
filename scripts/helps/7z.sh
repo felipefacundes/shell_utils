@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 split_with_7z() {
 cat <<'EOF' | less -R -i
 # To split a large file into smaller parts without compression using 7z, you can use the following command:

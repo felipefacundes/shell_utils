@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 install_system()
 {
 cat <<'EOF'

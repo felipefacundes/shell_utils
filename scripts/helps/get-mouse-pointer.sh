@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 get_mouse_pointer()
 {
 cat <<'EOF'

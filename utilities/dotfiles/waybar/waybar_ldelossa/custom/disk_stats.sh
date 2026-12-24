@@ -1,4 +1,4 @@
 #!/bin/bash
 
-alacritty -t fzf-switcher -e /home/louis/git/gopath/bin/gdu&
+alacritty -t fzf-switcher -e $HOME/git/gopath/bin/gdu&
 

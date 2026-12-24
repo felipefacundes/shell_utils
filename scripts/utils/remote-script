@@ -11,7 +11,47 @@
 # License: GPLv3 · Credits: Felipe Facundes
 set -euo pipefail
 
-usage() { printf 'Usage: %s [--yes] [--sha256 HEX] URL [args...]\n' "${0##*/}"; }
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.usage]="Usage: %s [--yes] [--sha256 HEX] URL [args...]
+"
+    [pt.usage]="Uso: %s [--yes] [--sha256 HEX] URL [args...]
+"
+    [es.usage]="Uso: %s [--yes] [--sha256 HEX] URL [args...]
+"
+    [en.unknown]="remote-script: unknown option: %s
+"
+    [pt.unknown]="remote-script: opção desconhecida: %s
+"
+    [es.unknown]="remote-script: opción desconocida: %s
+"
+    [en.https_only]="remote-script: only https:// URLs are accepted
+"
+    [pt.https_only]="remote-script: apenas URLs https:// são aceitas
+"
+    [es.https_only]="remote-script: solo se aceptan URLs https://
+"
+    [en.no_curl]="remote-script: curl not found
+"
+    [pt.no_curl]="remote-script: curl não encontrado
+"
+    [es.no_curl]="remote-script: curl no encontrado
+"
+    [en.mismatch]="remote-script: SHA-256 mismatch, refusing to run
+"
+    [pt.mismatch]="remote-script: SHA-256 não confere, recusando executar
+"
+    [es.mismatch]="remote-script: SHA-256 no coincide, se rechaza ejecutar
+"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
+
+usage() { msg usage "${0##*/}"; }
 
 assume_yes=0
 expected_sha=""
@@ -21,7 +61,7 @@ while [[ $# -gt 0 ]]; do
         --sha256) expected_sha="${2:-}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         --) shift; break ;;
-        -*) printf 'remote-script: unknown option: %s\n' "$1" >&2; exit 2 ;;
+        -*) msg unknown "$1" >&2; exit 2 ;;
         *) break ;;
     esac
 done
@@ -31,9 +71,9 @@ url="${1:-}"
 shift
 case "$url" in
     https://*) ;;
-    *) printf 'remote-script: only https:// URLs are accepted\n' >&2; exit 2 ;;
+    *) msg https_only >&2; exit 2 ;;
 esac
-command -v curl >/dev/null || { printf 'remote-script: curl not found\n' >&2; exit 1; }
+command -v curl >/dev/null || { msg no_curl >&2; exit 1; }
 
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
@@ -43,7 +83,7 @@ actual_sha="$(sha256sum "$tmp" | awk '{print $1}')"
 printf 'remote-script: %s\n  sha256: %s\n  size:   %s bytes\n' \
     "$url" "$actual_sha" "$(wc -c < "$tmp")"
 if [[ -n "$expected_sha" && "$actual_sha" != "$expected_sha" ]]; then
-    printf 'remote-script: SHA-256 mismatch, refusing to run\n' >&2
+    msg mismatch >&2
     exit 1
 fi
 

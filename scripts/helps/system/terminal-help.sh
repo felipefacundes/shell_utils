@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 my_current_terminal_is() {
     cat <<'EOF'
 Use this commands:

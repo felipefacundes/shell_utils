@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 loop_help()
 {
 echo '

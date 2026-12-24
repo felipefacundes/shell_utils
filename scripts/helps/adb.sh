@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 adb_help() {
     # https://android.stackexchange.com/questions/215313/how-to-reinstall-an-uninstalled-system-app-through-adb
     # https://android.stackexchange.com/questions/110927/how-to-mount-system-rewritable-or-read-only-rw-ro

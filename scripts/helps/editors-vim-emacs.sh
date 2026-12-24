@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Function to remove unwanted spaces in Vim
 vim_remove_space() {
     tput setaf 11

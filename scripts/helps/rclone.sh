@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 rclone_help() {
 	cat <<-'EOF'
 	# 'rclone' is a command-line program specifically built to sync files with cloud storage. Many call it the "rsync for cloud storage". It is the standard and most reliable tool for this task. Here is a step-by-step guide to set up and use 'rclone' to sync a local folder with Google Drive on Linux.

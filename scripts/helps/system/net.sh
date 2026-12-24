@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 wget_help() {
 echo '
 # wget help

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 spritesheet_generator_with_imagemagick() {
     cat <<'EOF'
 # montage - spritesheet generator with imagemagick - sheet of sprites - How to concatenate icons into a single image with ImageMagick? - Create a spritesheet quick and easy with imagemagick

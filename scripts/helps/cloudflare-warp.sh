@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 cloudflare_warp_tips()
 {
 ( cat <<'EOF'

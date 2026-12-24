@@ -32,26 +32,26 @@ icons[cancel]="󰜺" #"\u00d7"
 
 case "$XDG_SESSION_DESKTOP" in
     i3)
-        logout='i3-msg exit'
+        logout=(i3-msg exit)
         ;;
     openbox)
-        logout='openbox --exit'
+        logout=(openbox --exit)
         ;;
     awesome)
-        logout='awesome-client "awesome.quit()"'
+        logout=(awesome-client "awesome.quit()")
         ;;
     *)
-        logout='pkill -KILL -u "$USER"'
+        logout=(pkill -KILL -u "$USER")
         ;;
 esac
 
 
 if [[ $XDG_SESSION_TYPE = wayland ]]; then
-    menu_selector='wofi --show dmenu'
-    lock='swaylock'
+    menu_selector=(wofi --show dmenu)
+    lock=(swaylock)
 else
-    menu_selector='rofi -dmenu -p'
-    lock='i3lock'
+    menu_selector=(rofi -dmenu -p)
+    lock=(i3lock)
 fi
 
 if pidof wofi; then
@@ -60,7 +60,7 @@ fi
 
 show_menu() {
     options="${icons[shutdown]}  - Shutdown\n${icons[reboot]}  - Reboot\n${icons[hibernate]}  - Hibernate\n${icons[logout]}  - Logout\n${icons[lockscreen]}  - Lockscreen\n${icons[suspend]}  - Suspend\n${icons[cancel]}  - Cancel"
-    selected_option=$(echo -e "$options" | eval "$menu_selector" "Choose Option")
+    selected_option=$(echo -e "$options" | "${menu_selector[@]}" "Choose Option")
 
     case "$selected_option" in
         "${icons[shutdown]}  - Shutdown")
@@ -73,10 +73,10 @@ show_menu() {
             ~/.shell_utils/scripts/shutdown-wait-pacman -h
             ;;
         "${icons[logout]}  - Logout")
-            eval "$logout"
+            "${logout[@]}"
             ;;
         "${icons[lockscreen]}  - Lockscreen")
-            eval "$lock"            
+            "${lock[@]}"            
             ;;
         "${icons[suspend]}  - Suspend")
             ~/.shell_utils/scripts/shutdown-wait-pacman -s

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 fix_lib() {
 	cat <<-'EOF'
 	# If you are reading this because your system fails to boot with errors about '/lib', 'vfat', or 'mount.efi', you can fix it immediately from a live environment:

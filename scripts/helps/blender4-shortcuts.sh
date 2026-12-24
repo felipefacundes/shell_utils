@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 blender4_shortcuts() {
 echo '
 # Shotcuts of Blender 4.0

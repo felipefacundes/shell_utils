@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 declare_help()
 {
 echo "$(cat <<'EOF'

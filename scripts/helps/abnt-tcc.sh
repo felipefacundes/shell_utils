@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 function abnt_tcc {
     bcyan='\033[1;36m'
     nc='\033[0m'

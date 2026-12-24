@@ -4,14 +4,42 @@
 # Usage: flush-nft [--yes] [--dry-run]
 # License: GPLv3 · Credits: Felipe Facundes
 set -euo pipefail
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.aborted]="aborted
+"
+    [pt.aborted]="abortado
+"
+    [es.aborted]="abortado
+"
+    [en.unknown]="flush-nft: unknown option: %s
+"
+    [pt.unknown]="flush-nft: opção desconhecida: %s
+"
+    [es.unknown]="flush-nft: opción desconocida: %s
+"
+    [en.not_found]="flush-nft: nft not found
+"
+    [pt.not_found]="flush-nft: nft não encontrado
+"
+    [es.not_found]="flush-nft: nft no encontrado
+"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
 case "${1:-}" in
     -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --dry-run) echo "dry-run: sudo nft flush ruleset"; exit 0 ;;
     --yes|-y) ;;
     "") read -r -p 'Flush ALL nftables rules? [y/N] ' reply
-        [[ "$reply" == [yYsS]* ]] || { echo 'aborted'; exit 1; } ;;
-    *) echo "flush-nft: unknown option: $1" >&2; exit 2 ;;
+        [[ "$reply" == [yYsS]* ]] || { msg aborted; exit 1; } ;;
+    *) msg unknown "$1" >&2; exit 2 ;;
 esac
-command -v nft >/dev/null || { echo 'flush-nft: nft not found' >&2; exit 1; }
+command -v nft >/dev/null || { msg not_found >&2; exit 1; }
 sudo nft flush ruleset
 echo 'nftables ruleset flushed'

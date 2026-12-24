@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 permissions() {
 	cat <<-'EOF'
 	# chmod Permissions Listing (Octal System). Three-Digit Structure and Permissions: Files vs Directories

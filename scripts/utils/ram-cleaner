@@ -1,20 +1,184 @@
 #!/usr/bin/env bash
-# ram-cleaner — drop kernel page/inode/dentry caches (vm.drop_caches=3).
-# Honest note: this rarely helps performance; Linux uses free RAM as
-# cache on purpose and reclaims it under pressure. It mainly makes
-# `free` look prettier, at the cost of re-reading everything from disk.
-# Usage: ram-cleaner [--yes] [--dry-run]
-# License: GPLv3 · Credits: Felipe Facundes
-set -euo pipefail
-case "${1:-}" in
-    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    --dry-run) free -h; echo 'dry-run: sync && sudo sysctl -w vm.drop_caches=3'; exit 0 ;;
-    --yes|-y) ;;
-    "") free -h
-        read -r -p 'Drop all kernel caches? [y/N] ' reply
-        [[ "$reply" == [yYsS]* ]] || { echo 'aborted'; exit 1; } ;;
-    *) echo "ram-cleaner: unknown option: $1" >&2; exit 2 ;;
+# License: GPLv3
+# Credits: Felipe Facundes
+
+: <<'DOCUMENTATION'
+This script is a multilingual memory management utility designed to clean
+RAM and Swap memory with advanced flexibility. Its key strengths include:
+
+Multilingual Support: Automatically detects system language (English,
+Portuguese or Spanish, English fallback) and provides localized messages,
+error handling, and help instructions, enhancing user experience across
+different language environments.
+Comprehensive Memory Management: Offers multiple options for memory cleaning, including:
+
+- Forcibly clearing Swap memory
+- Clearing RAM cache
+- Cleaning both RAM and Swap simultaneously
+
+Robust Command-Line Interface: Implements advanced error handling and user guidance, featuring:
+
+- Detailed help menu with usage instructions
+- Comprehensive option parsing
+- Informative error messages for invalid inputs
+
+The script demonstrates sophisticated bash scripting techniques like associative arrays, dynamic message localization,
+and system memory management commands, making it a powerful and user-friendly tool for system resource optimization.
+DOCUMENTATION
+
+# --- i18n: en / pt / es by system language, English fallback --------------
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
 esac
-sync
-sudo sysctl -w vm.drop_caches=3
-free -h
+
+# Associative array for multilingual messages, keyed "<lang>.<key>".
+declare -A MESSAGES=(
+    [en.clean_swap]="Forcibly cleaning Swap..."
+    [pt.clean_swap]="Limpando Swap forçadamente..."
+    [es.clean_swap]="Limpiando Swap forzosamente..."
+
+    [en.clean_swap_done]="Swap memory cleared"
+    [pt.clean_swap_done]="Memória Swap liberada"
+    [es.clean_swap_done]="Memoria Swap liberada"
+
+    [en.clean_ram]="Cleaning RAM..."
+    [pt.clean_ram]="Limpando RAM..."
+    [es.clean_ram]="Limpiando RAM..."
+
+    [en.clean_ram_done]="RAM memory cleared"
+    [pt.clean_ram_done]="Memória RAM liberada"
+    [es.clean_ram_done]="Memoria RAM liberada"
+
+    [en.clean_both]="Cleaning RAM and Swap..."
+    [pt.clean_both]="Limpando RAM e Swap..."
+    [es.clean_both]="Limpiando RAM y Swap..."
+
+    [en.clean_both_done]="RAM and Swap memory cleared"
+    [pt.clean_both_done]="Memória RAM e Swap liberadas"
+    [es.clean_both_done]="Memoria RAM y Swap liberadas"
+
+    [en.usage]="Usage: %s [OPTION]"
+    [pt.usage]="Uso: %s [OPÇÃO]"
+    [es.usage]="Uso: %s [OPCIÓN]"
+
+    [en.options]="\nAvailable options:"
+    [pt.options]="\nOpções disponíveis:"
+    [es.options]="\nOpciones disponibles:"
+
+    [en.cleanswap_desc]="Forcefully cleans Swap memory."
+    [pt.cleanswap_desc]="Limpa a memória Swap forçadamente."
+    [es.cleanswap_desc]="Limpia la memoria Swap forzosamente."
+
+    [en.cleanram_desc]="Cleans RAM memory."
+    [pt.cleanram_desc]="Limpa a memória RAM."
+    [es.cleanram_desc]="Limpia la memoria RAM."
+
+    [en.clean_desc]="Cleans both RAM and Swap memory."
+    [pt.clean_desc]="Limpa a memória RAM e Swap."
+    [es.clean_desc]="Limpia la memoria RAM y Swap."
+
+    [en.help_desc]="Displays this help menu."
+    [pt.help_desc]="Exibe este menu de ajuda."
+    [es.help_desc]="Muestra este menú de ayuda."
+
+    [en.example]="\nExample usage:"
+    [pt.example]="\nExemplo de uso:"
+    [es.example]="\nEjemplo de uso:"
+
+    [en.no_option_error]="Error: No option provided. Use --help to view the help menu."
+    [pt.no_option_error]="Erro: Nenhuma opção fornecida. Use --help para ver o menu de ajuda."
+    [es.no_option_error]="Error: Ninguna opción proporcionada. Use --help para ver el menú de ayuda."
+
+    [en.invalid_option_error]="Error: Invalid option '%s'. Use --help to view the help menu."
+    [pt.invalid_option_error]="Erro: Opção inválida '%s'. Use --help para ver o menu de ajuda."
+    [es.invalid_option_error]="Error: Opción inválida '%s'. Use --help para ver el menú de ayuda."
+)
+
+# msg <key> [args...] — print the localized message, English fallback.
+msg() {
+    local key="$1"; shift
+    # shellcheck disable=SC2059 # format strings are ours, from MESSAGES
+    printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}\n" "$@"
+}
+
+# Function to clean swap forcefully
+cleanswap_force() {
+    local zram="/dev/zram0"
+    msg clean_swap
+
+    if [ -b "$zram" ]; then
+        sudo swapoff "$zram"
+        sudo swapon "$zram" -p 10
+    fi
+
+    sudo swapoff -a
+    sudo swapon -a
+    cat /proc/swaps
+    msg clean_swap_done
+}
+
+# Function to clean RAM
+cleanram() {
+    clear
+    free -h
+    echo
+    msg clean_ram
+    echo
+    # sync && echo 1 | sudo tee /proc/sys/vm/drop_caches
+    # sync && sudo sysctl -w vm.drop_caches=1
+    # sync && echo 2 | sudo tee /proc/sys/vm/drop_caches
+    # sync && sudo sysctl -w vm.drop_caches=2
+    # sync && echo 3 | sudo tee /proc/sys/vm/drop_caches
+    sync && sudo sysctl -w vm.drop_caches=3 # All caches (pages + inodes + dentries)
+    free -h
+    echo
+    msg clean_ram_done
+}
+
+# Function to clean RAM and Swap
+clean() {
+    msg clean_both
+    cleanram
+    cleanswap_force
+    msg clean_both_done
+}
+
+# Display help menu
+help_menu() {
+    msg usage "${0##*/}"
+    printf '%b\n' "${MESSAGES[$LANG_CODE.options]:-${MESSAGES[en.options]}}"
+    printf '  --cleanswap       %s\n' "${MESSAGES[$LANG_CODE.cleanswap_desc]:-${MESSAGES[en.cleanswap_desc]}}"
+    printf '  --cleanram        %s\n' "${MESSAGES[$LANG_CODE.cleanram_desc]:-${MESSAGES[en.cleanram_desc]}}"
+    printf '  --clean           %s\n' "${MESSAGES[$LANG_CODE.clean_desc]:-${MESSAGES[en.clean_desc]}}"
+    printf '  --help            %s\n' "${MESSAGES[$LANG_CODE.help_desc]:-${MESSAGES[en.help_desc]}}"
+    printf '%b\n' "${MESSAGES[$LANG_CODE.example]:-${MESSAGES[en.example]}}"
+    printf '  %s --cleanram\n' "${0##*/}"
+    exit 0
+}
+
+# Main logic to handle arguments
+if [[ $# -eq 0 ]]; then
+    msg no_option_error
+    exit 1
+fi
+
+case "$1" in
+    --cleanswap)
+        cleanswap_force
+        ;;
+    --cleanram)
+        cleanram
+        ;;
+    --clean)
+        clean
+        ;;
+    --help)
+        help_menu
+        ;;
+    *)
+        msg invalid_option_error "$1"
+        exit 1
+        ;;
+esac

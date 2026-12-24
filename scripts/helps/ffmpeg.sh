@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # ffmpeg full flags
 . ~/.shell_utils/scripts/helps/ffmpeg-full-flags.sh
 

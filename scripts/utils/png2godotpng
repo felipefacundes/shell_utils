@@ -8,17 +8,37 @@
 # License: GPLv3 · Credits: Felipe Facundes
 set -uo pipefail
 
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown]="png2godotpng: unknown option: %s\n"
+    [pt.unknown]="png2godotpng: opção desconhecida: %s\n"
+    [es.unknown]="png2godotpng: opción desconocida: %s\n"
+    [en.not_dir]="not a directory: %s\n"
+    [pt.not_dir]="não é um diretório: %s\n"
+    [es.not_dir]="no es un directorio: %s\n"
+    [en.aborted]="aborted\n"
+    [pt.aborted]="abortado\n"
+    [es.aborted]="abortado\n"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
+
+
 assume_yes=0 dry_run=0 dir="."
 for arg in "$@"; do
     case "$arg" in
         --yes|-y) assume_yes=1 ;;
         --dry-run) dry_run=1 ;;
         -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        -*) echo "png2godotpng: unknown option: $arg" >&2; exit 2 ;;
+        -*) msg unknown "$arg" >&2; exit 2 ;;
         *) dir="$arg" ;;
     esac
 done
-[[ -d "$dir" ]] || { echo "png2godotpng: not a directory: $dir" >&2; exit 1; }
+[[ -d "$dir" ]] || { msg not_dir "$dir" >&2; exit 1; }
 for tool in magick optipng; do
     command -v "$tool" >/dev/null || {
         echo "png2godotpng: $tool not found" >&2; exit 1; }
@@ -33,7 +53,7 @@ if [[ "$dry_run" == 1 ]]; then
 fi
 if [[ "$assume_yes" != 1 ]]; then
     read -r -p 'Optimise in place (with backup)? [y/N] ' reply
-    [[ "$reply" == [yYsS]* ]] || { echo 'aborted'; exit 1; }
+    [[ "$reply" == [yYsS]* ]] || { msg aborted; exit 1; }
 fi
 
 backup_dir="$dir/png_backup_$(date +%Y%m%d_%H%M%S)"

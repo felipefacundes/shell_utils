@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 waydroid_certificate_playstore() {
     cat <<'EOF'
 # Waydroid tips - waydroid certificate playstore

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 git_help() {
     cat <<'EOF' | less -Ri
 # GIT Complete Documentation

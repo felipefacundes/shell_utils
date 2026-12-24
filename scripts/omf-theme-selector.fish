@@ -33,9 +33,24 @@ end
 
 # Check if omf is installed
 if not test -d ~/.local/share/omf
-    echo "Oh My Fish is not installed. Installing..."
-    curl -s https://raw.githubusercontent.com/oh-my-fish/oh-my-fish/master/bin/install | fish &
-    wait $last_pid
+    echo "Oh My Fish is not installed."
+    # Never pipe remote code straight into the shell: download first,
+    # show where it is, and only run it after explicit confirmation.
+    set -l omf_installer (mktemp)
+    if not curl -fsSL https://raw.githubusercontent.com/oh-my-fish/oh-my-fish/master/bin/install -o $omf_installer
+        echo "Failed to download the Oh My Fish installer." >&2
+        rm -f $omf_installer
+        exit 1
+    end
+    echo "Installer downloaded to: $omf_installer"
+    read -l -P "Run it now? [y/N] " answer
+    if test "$answer" = y -o "$answer" = Y
+        fish $omf_installer
+    else
+        echo "Skipped. Inspect it and run manually: fish $omf_installer"
+        exit 1
+    end
+    rm -f $omf_installer
 end
 
 # Remove existing fish_prompt.fish if it exists

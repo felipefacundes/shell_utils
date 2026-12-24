@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 rar_help_pt-br() {
     cat <<'EOF'
 RAR 6.24 Direitos de autor (c) 1993-2023 Alexander Roshal 3 de outubro de 2023

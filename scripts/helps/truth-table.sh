@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 truth_table()
 {
 echo "

@@ -5,10 +5,27 @@
 # table, scoped to your user, and terminates politely first.
 # License: GPLv3 · Credits: Felipe Facundes
 set -uo pipefail
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown]="jgmenu-toggle: unknown option: %s\n"
+    [pt.unknown]="jgmenu-toggle: opção desconhecida: %s\n"
+    [es.unknown]="jgmenu-toggle: opción desconocida: %s\n"
+    [en.not_found]="jgmenu not found\n"
+    [pt.not_found]="jgmenu não encontrado\n"
+    [es.not_found]="jgmenu no encontrado\n"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
+
 case "${1:-}" in
     -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     "") ;;
-    *) echo "jgmenu-toggle: unknown option: $1" >&2; exit 2 ;;
+    *) msg unknown "$1" >&2; exit 2 ;;
 esac
 if pgrep -u "$USER" -x jgmenu >/dev/null; then
     pkill -u "$USER" -x jgmenu
@@ -18,6 +35,6 @@ if pgrep -u "$USER" -x jgmenu >/dev/null; then
     done
     pkill -9 -u "$USER" -x jgmenu
 else
-    command -v jgmenu >/dev/null || { echo 'jgmenu not found' >&2; exit 1; }
+    command -v jgmenu >/dev/null || { msg not_found >&2; exit 1; }
     exec jgmenu
 fi

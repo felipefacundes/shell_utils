@@ -223,7 +223,7 @@ precise_convert_auto_ani()
     done
     mv * ../
     cd .. || exit
-    rm -rf "${name}".dir
+    [[ -n "${name}" ]] && rm -rf -- "${name}.dir"
 }
 
 precise_convert_auto_cur()
@@ -236,7 +236,7 @@ precise_convert_auto_cur()
     done
     mv * ../
     cd .. || exit
-    rm -rf "${name}".dir
+    [[ -n "${name}" ]] && rm -rf -- "${name}.dir"
 }
 
 precise_convert_size_ani()
@@ -249,7 +249,7 @@ precise_convert_size_ani()
     done
     mv * ../
     cd ..
-    rm -rf "${name}".dir
+    [[ -n "${name}" ]] && rm -rf -- "${name}.dir"
 }
 
 precise_convert_size_cur()
@@ -262,7 +262,7 @@ precise_convert_size_cur()
     done
     mv * ../
     cd ..
-    rm -rf "${name}".dir
+    [[ -n "${name}" ]] && rm -rf -- "${name}.dir"
 }
 convert_theme()
 {
@@ -369,7 +369,7 @@ convert_theme()
     fi
 
     export name
-    rm -rf "$(echo ${file} | tr '[A-Z]' '[a-z]')"
+    rm -rf -- "$(printf '%s' "${file}" | tr '[A-Z]' '[a-z]')"
 }
 
 index_theme()
@@ -522,7 +522,7 @@ single_pointer()
 }
 
 if [[ "${1}" = clearcache ]] || [[ "${1}" = cc ]]; then
-    rm -rf "${windows_cursor_theme_dir}"/*
+    [[ -n "${windows_cursor_theme_dir}" && -d "${windows_cursor_theme_dir}" ]] && rm -rf -- "${windows_cursor_theme_dir:?}"/*
 
 elif  [ -e "${1}" ] && [[ "${2}" = single ]]; then
     single_pointer

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 nouveau_nvk_zink()
 {
 	clear

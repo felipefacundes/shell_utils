@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 awk_help()
 {
 echo -e "

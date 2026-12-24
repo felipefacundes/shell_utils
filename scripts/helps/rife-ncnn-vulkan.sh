@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 rife_ncnn_vulkan() {
     cat <<'EOF'
 # rife_ncnn_vulkan interpolation video

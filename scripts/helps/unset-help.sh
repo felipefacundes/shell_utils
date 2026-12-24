@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 unset_help()
 {
 echo "$(cat <<'EOF'

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 multiboot()
 {
 	cat <<-'EOF'

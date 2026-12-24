@@ -5,6 +5,26 @@
 # Usage: waydroid-factory-reset [--yes] [--dry-run]
 # License: GPLv3 · Credits: Felipe Facundes
 set -uo pipefail
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown]="waydroid-factory-reset: unknown option: %s\n"
+    [pt.unknown]="waydroid-factory-reset: opção desconhecida: %s\n"
+    [es.unknown]="waydroid-factory-reset: opción desconocida: %s\n"
+    [en.aborted]="aborted\n"
+    [pt.aborted]="abortado\n"
+    [es.aborted]="abortado\n"
+    [en.erased]="Waydroid data erased\n"
+    [pt.erased]="Dados do Waydroid apagados\n"
+    [es.erased]="Datos de Waydroid borrados\n"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
+
 case "${1:-}" in
     -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --dry-run)
@@ -15,8 +35,8 @@ case "${1:-}" in
         exit 0 ;;
     --yes|-y) ;;
     "") read -r -p 'Erase ALL Waydroid data? Type RESET to confirm: ' reply
-        [[ "$reply" == "RESET" ]] || { echo 'aborted'; exit 1; } ;;
-    *) echo "waydroid-factory-reset: unknown option: $1" >&2; exit 2 ;;
+        [[ "$reply" == "RESET" ]] || { msg aborted; exit 1; } ;;
+    *) msg unknown "$1" >&2; exit 2 ;;
 esac
 "$(dirname "$0")/waydroid-stop" || true
 rm -rf "$HOME/.local/share/waydroid"
@@ -25,4 +45,4 @@ shopt -s nullglob
 shortcuts=("$HOME"/.local/share/applications/*aydroid*)
 [[ ${#shortcuts[@]} -gt 0 ]] && rm -rf "${shortcuts[@]}"
 sudo rm -rf /var/lib/waydroid
-echo 'Waydroid data erased'
+msg erased

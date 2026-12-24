@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 set_default_browser() {
     cat <<'EOF'
 # Set Default Web Browser (Firefox/Chromium/etc)

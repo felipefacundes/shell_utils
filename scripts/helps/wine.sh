@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 wine_custom()
 {
 cat <<'EOF'

@@ -37,7 +37,7 @@ DOCUMENTATION
 
 # Terminal title
 title="QuakeTerminal"
-term='terminator -T "$title"'
+term=(terminator -T "$title")
 
 filter() {                     
     "$@" | grep '"QuakeTerminal"'
@@ -126,7 +126,7 @@ daemon() {
         if [[ -z "$check_string" ]]; then
             if ! filter swaymsg -t get_tree; then
                 # Open Terminator with the title QuakeTerminal
-                eval "$term" &
+                "${term[@]}" &
                 
                 # Wait a brief moment to ensure Terminator has been opened
                 sleep 0.3
@@ -163,7 +163,7 @@ check_string=$(filter swaymsg -t get_tree)
 if [[ -z "$check_string" ]]; then
     if ! filter swaymsg -t get_tree; then
         # Open Terminator with the title QuakeTerminal
-        eval "$term" &
+        "${term[@]}" &
         
         # Dimensions and position
         swaymsg [title="$title"] -t command resize set width "${width}px" height "${height}px"

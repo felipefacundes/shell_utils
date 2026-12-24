@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 pdfimg() {
 echo -e "
 # Convert specific pages of a PDF file to images using the pdftoppm command.\n# Converter páginas específicas de um arquivo PDF em imagens, utilizando o comando pdftoppm

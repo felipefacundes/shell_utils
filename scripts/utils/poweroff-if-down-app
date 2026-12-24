@@ -6,6 +6,29 @@
 # (default 30, Ctrl+C cancels) before systemctl poweroff.
 # License: GPLv3 · Credits: Felipe Facundes
 set -uo pipefail
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown]="poweroff-if-down-app: unknown option: %s\n"
+    [pt.unknown]="poweroff-if-down-app: opção desconhecida: %s\n"
+    [es.unknown]="poweroff-if-down-app: opción desconocida: %s\n"
+    [en.usage]="Usage: %s [--yes] [--delay SECONDS] PROGRAM\n"
+    [pt.usage]="Uso: %s [--yes] [--delay SEGUNDOS] PROGRAMA\n"
+    [es.usage]="Uso: %s [--yes] [--delay SEGUNDOS] PROGRAMA\n"
+    [en.no_process]="poweroff-if-down-app: no running process matches '%s'\n"
+    [pt.no_process]="poweroff-if-down-app: nenhum processo em execução corresponde a '%s'\n"
+    [es.no_process]="poweroff-if-down-app: ningún proceso en ejecución coincide con '%s'\n"
+    [en.aborted]="aborted\n"
+    [pt.aborted]="abortado\n"
+    [es.aborted]="abortado\n"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
+
 assume_yes=0
 delay=30
 program=""
@@ -14,20 +37,20 @@ while [[ $# -gt 0 ]]; do
         --yes|-y) assume_yes=1; shift ;;
         --delay) delay="${2:-}"; shift 2 ;;
         -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        -*) echo "poweroff-if-down-app: unknown option: $1" >&2; exit 2 ;;
+        -*) msg unknown "$1" >&2; exit 2 ;;
         *) program="$1"; shift ;;
     esac
 done
 [[ -n "$program" && "$delay" =~ ^[0-9]+$ ]] || {
-    echo "Usage: ${0##*/} [--yes] [--delay SECONDS] PROGRAM" >&2; exit 2; }
+    msg usage "${0##*/}" >&2; exit 2; }
 # -f matches the full command line, so names longer than 15 chars work.
 if ! pgrep -f -- "(^|/)${program}( |$)" >/dev/null; then
-    echo "poweroff-if-down-app: no running process matches '$program'" >&2
+    msg no_process "$program" >&2
     exit 1
 fi
 if [[ "$assume_yes" != 1 ]]; then
     read -r -p "Power off when '$program' finishes (after ${delay}s countdown)? [y/N] " reply
-    [[ "$reply" == [yYsS]* ]] || { echo 'aborted'; exit 1; }
+    [[ "$reply" == [yYsS]* ]] || { msg aborted; exit 1; }
 fi
 echo "Watching '$program'; the system will power off ${delay}s after it exits. Ctrl+C cancels."
 while pgrep -f -- "(^|/)${program}( |$)" >/dev/null; do

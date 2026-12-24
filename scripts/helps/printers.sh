@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 printer_share() {
 	cat <<-'EOF'
 	# Complete Tutorial: Printer Sharing via CUPS and Samba with UFW Firewall

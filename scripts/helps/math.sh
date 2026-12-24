@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 math_tips()
 {
 echo -e "${shell_color_palette[bcyan]}Ways to calculate using AWK and PERL:${shell_color_palette[color_off]}\n"

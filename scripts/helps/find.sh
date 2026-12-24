@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 find_term_in_files() {
 echo '
 # find term in files

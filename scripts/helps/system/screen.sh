@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 resolutions () {
     cat <<'EOF'
 # resolutions :

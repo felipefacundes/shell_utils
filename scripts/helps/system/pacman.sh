@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 pacman_remove_debug() {
     cat <<'EOF'
 # remover pacotes de debug instalado via yay com -debug

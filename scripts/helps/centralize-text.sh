@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 centralize_text()
 {
 cat <<'EOF'

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 check_execution_time_of_a_process_in_linux()
 {
 echo -e "

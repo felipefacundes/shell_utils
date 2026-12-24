@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 windows_to_go()
 {
 	local GREEN='\033[0;32m'

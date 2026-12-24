@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 wav_format_help() {
     cat <<'EOF'
 # wav formats help

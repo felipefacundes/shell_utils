@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 swap_help() {
 	cat <<-'EOF'
 	# Linux Swap File Setup Guide

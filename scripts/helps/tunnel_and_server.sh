@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 tunnel_and_server() {
 	cat <<-'EOF'
 	# Complete Guide: Exposing Local Services with Tunnels (Free Alternatives to Ngrok), pinggy etc...

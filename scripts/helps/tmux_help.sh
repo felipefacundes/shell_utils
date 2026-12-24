@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 tmux_help() {
 	local biblack_on_cyan='\033[90;1;46m'
 	local bigreen_on_bblack='\033[92;1;40m'

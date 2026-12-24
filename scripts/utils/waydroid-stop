@@ -3,15 +3,32 @@
 # Usage: waydroid-stop [--dry-run]
 # License: GPLv3 · Credits: Felipe Facundes
 set -uo pipefail
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown]="waydroid-stop: unknown option: %s\n"
+    [pt.unknown]="waydroid-stop: opção desconhecida: %s\n"
+    [es.unknown]="waydroid-stop: opción desconocida: %s\n"
+    [en.close]="Close the terminal or file manager open in ~/Public/Android\n"
+    [pt.close]="Feche o terminal ou gerenciador de arquivos aberto em ~/Public/Android\n"
+    [es.close]="Cierre la terminal o el gestor de archivos abierto en ~/Public/Android\n"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
+
 case "${1:-}" in
     -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --dry-run) echo 'dry-run: umount ~/Public/Android (if mounted); stop waydroid session/container/service'; exit 0 ;;
     "") ;;
-    *) echo "waydroid-stop: unknown option: $1" >&2; exit 2 ;;
+    *) msg unknown "$1" >&2; exit 2 ;;
 esac
 if mountpoint -q "$HOME/Public/Android" 2>/dev/null; then
     sudo umount -R "$HOME/Public/Android" || {
-        echo 'Close the terminal or file manager open in ~/Public/Android' >&2
+        msg close >&2
         exit 1
     }
 fi

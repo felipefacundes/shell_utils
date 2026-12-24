@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 trap_signals() {
     cat <<-'EOF'
 	# Trap Signals - A Comprehensive Guide

@@ -1,5 +1,25 @@
 #!/usr/bin/env bash
 set -uo pipefail
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.converting]="Converting: %s -> %s.ogv\n"
+    [pt.converting]="Convertendo: %s -> %s.ogv\n"
+    [es.converting]="Convirtiendo: %s -> %s.ogv\n"
+    [en.done]="\nConversion completed successfully: %s.ogv\n"
+    [pt.done]="\nConversão concluída com sucesso: %s.ogv\n"
+    [es.done]="\nConversión completada con éxito: %s.ogv\n"
+    [en.failed]="Error: conversion failed (ffmpeg exit %d)\n"
+    [pt.failed]="Erro: conversão falhou (ffmpeg saiu com %d)\n"
+    [es.failed]="Error: la conversión falló (ffmpeg salió con %d)\n"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
+
 # License: GPLv3
 # Credits: Felipe Facundes
 
@@ -241,15 +261,15 @@ if [[ -e "${OUTPUT}.ogv" && "$overwrite" == "-n" ]]; then
     error_exit "${OUTPUT}.ogv already exists (use --force to overwrite)"
 fi
 
-echo "Converting: $INPUT -> ${OUTPUT}.ogv"
+msg converting "$INPUT" "$OUTPUT"
 echo "Settings: vq=$VQ, aq=$AQ, gv=$GV, rate=$RATE"
 
 ffmpeg "$overwrite" -i "$INPUT" -c:v libtheora -q:v "$VQ" -r "$RATE" \
     -c:a libvorbis -q:a "$AQ" -g:v "$GV" "${OUTPUT}.ogv"
 status=$?
 if [[ $status -eq 0 ]]; then
-    printf '\nConversion completed successfully: %s.ogv\n' "$OUTPUT"
+    msg done "$OUTPUT"
 else
-    printf 'Error: conversion failed (ffmpeg exit %d)\n' "$status" >&2
+    msg failed "$status" >&2
     exit "$status"
 fi

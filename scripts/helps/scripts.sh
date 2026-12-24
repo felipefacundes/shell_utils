@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 auto_confirm_scripts() {
 	cat <<-'EOF'
 	# Auto-confirm Script Prompts - This guide presents techniques for automating yes/no confirmations in shell scripts. Learn how to use yes, printf, and expect to handle interactive prompts automatically.

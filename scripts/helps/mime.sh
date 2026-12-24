@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 default_mime()
 {
 	cat <<'EOF' | less -R -i

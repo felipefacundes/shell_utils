@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 pronomes_obliquos()
 {
 echo -e "

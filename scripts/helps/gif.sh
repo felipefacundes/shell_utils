@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 gif() {
     if [[ "${LANG,,}" =~ pt_ ]]; then
 		cat <<-'EOF'

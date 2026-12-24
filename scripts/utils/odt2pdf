@@ -5,21 +5,55 @@
 # lowriter wrapper, inheriting its 120s sleep and log file).
 # License: GPLv3 · Credits: Felipe Facundes
 set -euo pipefail
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown]="odt2pdf: unknown option: %s
+"
+    [pt.unknown]="odt2pdf: opção desconhecida: %s
+"
+    [es.unknown]="odt2pdf: opción desconocida: %s
+"
+    [en.usage]="Usage: %s [--outdir DIR] FILE...
+"
+    [pt.usage]="Uso: %s [--outdir DIR] ARQUIVO...
+"
+    [es.usage]="Uso: %s [--outdir DIR] ARCHIVO...
+"
+    [en.not_found]="odt2pdf: soffice/libreoffice not found
+"
+    [pt.not_found]="odt2pdf: soffice/libreoffice não encontrado
+"
+    [es.not_found]="odt2pdf: soffice/libreoffice no encontrado
+"
+    [en.not_file]="odt2pdf: not a file: %s
+"
+    [pt.not_file]="odt2pdf: não é um arquivo: %s
+"
+    [es.not_file]="odt2pdf: no es un archivo: %s
+"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
 outdir="."
 files=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --outdir) outdir="${2:-}"; shift 2 ;;
         -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        -*) echo "odt2pdf: unknown option: $1" >&2; exit 2 ;;
+        -*) msg unknown "$1" >&2; exit 2 ;;
         *) files+=("$1"); shift ;;
     esac
 done
-[[ ${#files[@]} -gt 0 ]] || { echo "Usage: ${0##*/} [--outdir DIR] FILE..." >&2; exit 2; }
+[[ ${#files[@]} -gt 0 ]] || { msg usage "${0##*/}" >&2; exit 2; }
 soffice_bin="$(command -v soffice || command -v libreoffice || true)"
-[[ -n "$soffice_bin" ]] || { echo 'odt2pdf: soffice/libreoffice not found' >&2; exit 1; }
+[[ -n "$soffice_bin" ]] || { msg not_found >&2; exit 1; }
 for file in "${files[@]}"; do
-    [[ -f "$file" ]] || { echo "odt2pdf: not a file: $file" >&2; exit 1; }
+    [[ -f "$file" ]] || { msg not_file "$file" >&2; exit 1; }
     pdf="$outdir/$(basename "${file%.*}").pdf"
     [[ -e "$pdf" ]] && echo "odt2pdf: overwriting $pdf" >&2
 done

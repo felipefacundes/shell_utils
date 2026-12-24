@@ -4,24 +4,64 @@
 # With APP given, skips the picker (scriptable, agent-friendly).
 # License: GPLv3 · Credits: Felipe Facundes
 set -euo pipefail
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.not_found]="dotfiles: %s not found
+"
+    [pt.not_found]="dotfiles: %s não encontrado
+"
+    [es.not_found]="dotfiles: %s no encontrado
+"
+    [en.none]="dotfiles: no *-config scripts found
+"
+    [pt.none]="dotfiles: nenhum script *-config encontrado
+"
+    [es.none]="dotfiles: no se encontraron scripts *-config
+"
+    [en.unknown_app]="dotfiles: unknown app: %s
+"
+    [pt.unknown_app]="dotfiles: aplicativo desconhecido: %s
+"
+    [es.unknown_app]="dotfiles: aplicación desconocida: %s
+"
+    [en.no_fzf]="dotfiles: fzf is not installed (or pass an app name)
+"
+    [pt.no_fzf]="dotfiles: fzf não está instalado (ou passe o nome de um aplicativo)
+"
+    [es.no_fzf]="dotfiles: fzf no está instalado (o pase el nombre de una aplicación)
+"
+    [en.available]="available: %s
+"
+    [pt.available]="disponíveis: %s
+"
+    [es.available]="disponibles: %s
+"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
 SHELL_UTILS_HOME="${SHELL_UTILS_HOME:-$HOME/.shell_utils}"
 script_dir="$SHELL_UTILS_HOME/scripts/utils"
-[[ -d "$script_dir" ]] || { echo "dotfiles: $script_dir not found" >&2; exit 1; }
+[[ -d "$script_dir" ]] || { msg not_found "$script_dir" >&2; exit 1; }
 
 mapfile -t scripts < <(find "$script_dir" -maxdepth 1 -type f -name '*-config' | LC_ALL=C sort)
-[[ ${#scripts[@]} -gt 0 ]] || { echo "dotfiles: no *-config scripts found" >&2; exit 1; }
+[[ ${#scripts[@]} -gt 0 ]] || { msg none >&2; exit 1; }
 
 app="${1:-}"
 if [[ -n "$app" ]]; then
     shift
     target="$script_dir/${app}-config"
-    [[ -x "$target" ]] || { echo "dotfiles: unknown app: $app" >&2; exit 1; }
+    [[ -x "$target" ]] || { msg unknown_app "$app" >&2; exit 1; }
     exec "$target" "$@"
 fi
 
 command -v fzf >/dev/null || {
-    echo 'dotfiles: fzf is not installed (or pass an app name)' >&2
-    printf 'available: %s\n' "${scripts[@]##*/}" >&2
+    msg no_fzf >&2
+    msg available "${scripts[@]##*/}" >&2
     exit 1
 }
 selected="$(printf '%s\n' "${scripts[@]##*/}" | sed 's/-config$//' \

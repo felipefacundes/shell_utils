@@ -1,8 +1,18 @@
 #!/bin/bash
 arg="$1"
 
-## Install Cargo
-curl https://sh.rustup.rs -sSf | sh
+## Install Cargo (download first, confirm, then run — never curl|sh)
+rustup_installer="$(mktemp)" || exit 1
+curl https://sh.rustup.rs -sSf -o "$rustup_installer" || { rm -f "$rustup_installer"; exit 1; }
+echo "rustup installer downloaded to: $rustup_installer"
+read -rp "Run it now? [y/N] " answer
+if [[ "$answer" == [yY] ]]; then
+    sh "$rustup_installer"
+else
+    echo "Skipped. Inspect it and run manually: sh $rustup_installer"
+    exit 1
+fi
+rm -f "$rustup_installer"
 
 
 ## Install playerctl

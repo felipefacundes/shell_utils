@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 qemu_mounting_help()
 {
 	cat <<-'EOF'

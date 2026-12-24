@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 godot_restore_editor_theme() {
 	cat <<-'EOF'
 	# This tutorial teaches how to apply a vibrant and readable color theme to Godot's text editor, enhancing your development experience.

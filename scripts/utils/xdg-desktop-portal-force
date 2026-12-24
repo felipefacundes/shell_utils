@@ -5,12 +5,32 @@
 # the journal with --follow (the old version blocked forever).
 # License: GPLv3 · Credits: Felipe Facundes
 set -uo pipefail
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown]="xdg-desktop-portal-force: unknown option: %s\n"
+    [pt.unknown]="xdg-desktop-portal-force: opção desconhecida: %s\n"
+    [es.unknown]="xdg-desktop-portal-force: opción desconocida: %s\n"
+    [en.configuring]="Portal is not active. Configuring...\n"
+    [pt.configuring]="O portal não está ativo. Configurando...\n"
+    [es.configuring]="El portal no está activo. Configurando...\n"
+    [en.retrying]="Retrying with default.target override...\n"
+    [pt.retrying]="Tentando novamente com override de default.target...\n"
+    [es.retrying]="Reintentando con override de default.target...\n"
+)
+msg() { local key="$1"; shift; printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"; }
+
 follow=0
 case "${1:-}" in
     --follow|-f) follow=1 ;;
     -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     "") ;;
-    *) echo "xdg-desktop-portal-force: unknown option: $1" >&2; exit 2 ;;
+    *) msg unknown "$1" >&2; exit 2 ;;
 esac
 override_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/xdg-desktop-portal.service.d"
 override_file="$override_dir/override.conf"
@@ -20,15 +40,15 @@ write_override() {
     if [[ -f "$override_file" ]]; then
         cp -a "$override_file" "$override_file.bak-$(date +%Y%m%d%H%M%S)"
     fi
-    printf '[Unit]\nAfter=%s\n' "$1" > "$override_file"
+    printf '[Unit]\nAfter=%s\n' "$1" >| "$override_file"
 }
 
 if ! systemctl --user is-active --quiet xdg-desktop-portal; then
-    echo 'Portal is not active. Configuring...'
+    msg configuring
     [[ -f "$override_file" ]] || write_override graphical-session.target
     systemctl --user daemon-reload
     if ! systemctl --user start xdg-desktop-portal; then
-        echo 'Retrying with default.target override...' >&2
+        msg retrying >&2
         write_override default.target
         systemctl --user daemon-reload
         systemctl --user restart xdg-desktop-portal || {

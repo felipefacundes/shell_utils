@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 aur_new_package() {
     cat <<'EOF'
 # AUR - A Comprehensive Guide

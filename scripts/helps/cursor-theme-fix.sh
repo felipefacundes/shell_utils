@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 cursor_theme_fix()
 {
 ( cat <<'EOF'

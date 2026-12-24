@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 markdown_terminal_reader() {
     bgreen_on_blue="\033[32;1;44m"
     nc="\033[0m"

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Função para impedir que se use as setas
 no_arrow(){
     while true; do

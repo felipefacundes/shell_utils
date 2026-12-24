@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 ls_tips() {
 	clear
 	cat <<-'EOF'

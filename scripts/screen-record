@@ -534,14 +534,25 @@ if is_wayland; then
         print_arguments_summary "$sr_codec" "wl-screenrec"
 
         echo "Framerate: $framerate"
-        eval wl-screenrec \
-            --codec "$sr_codec" \
-            --filename "$output_file" \
-            --max-fps "$framerate" \
-            --audio \
-            --audio-device "$audio_source" \
-            --dri-device "$vaapi_device" \
-            $sr_scale_opts $sr_quality_opts $sr_pixfmt_opt $sr_hw_opts
+        # Options as an array: no eval, no word-splitting surprises.
+        sr_cmd=(wl-screenrec
+            --codec "$sr_codec"
+            --filename "$output_file"
+            --max-fps "$framerate"
+            --audio
+            --audio-device "$audio_source"
+            --dri-device "$vaapi_device")
+        opt=""
+        for opt in $sr_scale_opts $sr_hw_opts; do sr_cmd+=("$opt"); done
+        # quality/pixfmt opts may carry a quoted value (-b "2 MB"): split
+        # on the first space only, keeping the value intact.
+        pair=""
+        for pair in "$sr_quality_opts" "$sr_pixfmt_opt"; do
+            [[ -n "$pair" ]] || continue
+            sr_cmd+=("${pair%% *}" "${pair#* }")
+            sr_cmd[-1]="${sr_cmd[-1]//\"/}"
+        done
+        "${sr_cmd[@]}"
         exit 0
 
     else

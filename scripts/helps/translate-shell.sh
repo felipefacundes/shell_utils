@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 trans_help()
 {
 echo "
