@@ -4,8 +4,9 @@
 # manually. conf.d files must NEVER call `exit`: that kills the whole
 # fish process, including scp/sftp sessions. This loader only `return`s.
 #
-# Opt-in extras (nothing runs by default at startup):
-#   set -gx SHELL_UTILS_AUTO_UPDATE 1
+# The updater runs at startup and gates itself by its config file
+# (~/.config/shell_utils/shell_utils_update.conf, auto-created enabled;
+# SHELL_UTILS_AUTO_UPDATE=0 there disables it). Other extras are opt-in:
 #   set -gx SHELL_UTILS_ASCII 1
 #   set -gx SHELL_UTILS_HISTORY_SECURITY 1
 #   set -gx SHELL_UTILS_PROFILE minimal   # priority+variables only
@@ -95,7 +96,10 @@ if test "$SHELL_UTILS_ASCII" = 1; or test "$SHELL_UTILS_ASCII" != 0 -a -f "$_su_
     "$SHELL_UTILS_HOME/scripts/utils/ascii-theme-select"; or true
 end
 set -e _su_ascii_conf
-if test "$SHELL_UTILS_AUTO_UPDATE" = 1
+# Auto-update: always call the updater with no arguments; IT reads the
+# config and decides. Gating here on the environment variable was the
+# bug that made auto-update silently never run for config-only users.
+if test -x "$SHELL_UTILS_HOME/scripts/utils/shell-utils-update"
     "$SHELL_UTILS_HOME/scripts/utils/shell-utils-update"; or true
 end
 if test "$SHELL_UTILS_SU_ALIAS" = 1

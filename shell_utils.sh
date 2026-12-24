@@ -8,9 +8,12 @@
 # Design rules (v2):
 #   * Deterministic load order (LC_ALL=C sort) — same winner on every machine.
 #   * Nothing is written inside the repository tree.
-#   * No network, no clone, no rc rewriting, no history mutation at startup.
-#     Those are opt-in: SHELL_UTILS_AUTO_UPDATE=1, SHELL_UTILS_ASCII=1,
-#     SHELL_UTILS_HISTORY_SECURITY=1, SHELL_UTILS_SMARTCD=1.
+#   * No network, no clone, no rc rewriting, no history mutation at startup,
+#     except the updater below, which gates itself by its config file
+#     (~/.config/shell_utils/shell_utils_update.conf, auto-created enabled;
+#     SHELL_UTILS_AUTO_UPDATE=0 there disables it). Other extras are
+#     opt-in: SHELL_UTILS_ASCII=1, SHELL_UTILS_HISTORY_SECURITY=1,
+#     SHELL_UTILS_SMARTCD=1.
 #   * A broken module is reported by name and skipped; the shell survives.
 #   * SHELL_UTILS_PROFILE=minimal loads priority+variables only.
 #     SHELL_UTILS_DEBUG=1 prints per-module load time.
@@ -132,7 +135,11 @@ if [[ "$-" == *i* ]]; then
          [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/shell_utils/ascii_themes_select.conf" ]]; }; then
         "$SHELL_UTILS_HOME/scripts/utils/ascii-theme-select" || true
     fi
-    if [[ "${SHELL_UTILS_AUTO_UPDATE:-}" == "1" ]]; then
+    # Auto-update: always call the updater with no arguments; IT reads
+    # the config and decides (auto-create enabled, interval gate before
+    # any network). Gating here on the environment variable was the bug
+    # that made auto-update silently never run for config-only users.
+    if [[ -x "$SHELL_UTILS_HOME/scripts/utils/shell-utils-update" ]]; then
         "$SHELL_UTILS_HOME/scripts/utils/shell-utils-update" || true
     fi
     if [[ "${SHELL_UTILS_SMARTCD:-}" == "1" && -n "${BASH_VERSION:-}" \
