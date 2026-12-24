@@ -1,20 +1,43 @@
 #!/usr/bin/env bash
 # shell-utils-update — check for and apply shell_utils updates.
 #
-# Safety contract (v2):
+# Philosophy:
+#   The framework core (~/.shell_utils) is SOVEREIGN and PURE: after an
+#   update it must contain EXACTLY what upstream ships — no local edits,
+#   no untracked files, no ignored files. Anything the user wants to keep
+#   must live under ~/.local/share/shell_utils/, which the update never
+#   touches. This is documented in README.md.
+#
+# Safety contract (v3 — hybrid, sovereign-pure-core):
 #   * Opt-in: automatic mode does nothing unless SHELL_UTILS_AUTO_UPDATE=1
 #     (environment or ~/.config/shell_utils/shell_utils_update.conf).
 #   * The interval check runs BEFORE any network access, so opening a
-#     terminal inside the interval costs zero latency.
+#     terminal inside the interval costs zero latency. --check and
+#     --update ignore the interval: asking explicitly always answers.
 #   * All paths are absolute (derived from SHELL_UTILS_HOME); nothing is
-#     read or executed relative to the caller's working directory. The
-#     old version executed ./post_update.sh from wherever you happened
-#     to open the terminal.
-#   * Local modifications are never silently discarded: before updating,
-#     a patch of your changes is saved under
-#     ~/.local/share/shell_utils/backups/ and its path is printed.
+#     read or executed relative to the caller's working directory.
+#   * The 'origin' remote MUST point to the official repository
+#     (github.com/felipefacundes/shell_utils, https or ssh form). The
+#     host and path are validated exactly; a look-alike URL aborts the
+#     script before any destructive step.
+#   * Core purity is enforced with 'reset --hard' + 'clean -fdx' whenever
+#     an update runs — including auto mode when already up to date, so
+#     local edits never survive in the core. Before the clean, tracked
+#     edits are saved as a patch (binary-safe) and untracked/ignored
+#     files are saved as a tarball, both under
+#     ~/.local/share/shell_utils/backups/. This is an accidental-loss
+#     safety net, NOT a preservation mechanism — the core is still wiped.
+#     Only the most recent backups are kept (SHELL_UTILS_BACKUP_KEEP).
+#   * ~/.local/share/shell_utils/ is user territory and is never touched
+#     except to write the backups above.
 #   * Config is parsed with a whitelist, never sourced.
 #   * One update at a time, via flock.
+#   * Network operations are bounded by a timeout (when timeout exists).
+#   * A corrupted Git index is detected and repaired automatically.
+#   * A detached HEAD aborts instead of guessing a branch.
+#   * Messages in English, Portuguese and Spanish, chosen by the system
+#     language (LC_ALL/LC_MESSAGES/LANG), English as fallback, via the
+#     MESSAGES associative array (declare -A).
 #
 # Usage:
 #   shell-utils-update            auto mode (opt-in + interval gated)
@@ -24,27 +47,125 @@
 # Exit codes: 0 ok/up-to-date · 1 update available (--check) or error ·
 #             2 usage error.
 # License: GPLv3 · Credits: Felipe Facundes
+# --- end of help ---
 set -uo pipefail
 
+# --- i18n: en / pt / es by system language, English fallback --------------
+# Language comes from LC_ALL/LC_MESSAGES/LANG; anything else falls back
+# to English. Messages live in the MESSAGES associative array, keyed
+# "<lang>.<key>", and are printed through msg().
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown_option]="shell-utils-update: unknown option: %s\n"
+    [pt.unknown_option]="shell-utils-update: opção desconhecida: %s\n"
+    [es.unknown_option]="shell-utils-update: opción desconocida: %s\n"
+
+    [en.not_a_checkout]="shell-utils-update: %s is not a git checkout\n"
+    [pt.not_a_checkout]="shell-utils-update: %s não é um checkout git\n"
+    [es.not_a_checkout]="shell-utils-update: %s no es un checkout de git\n"
+
+    [en.bad_origin]="shell-utils-update: origin is %s (expected %s); aborting\n"
+    [pt.bad_origin]="shell-utils-update: origin é %s (esperado %s); abortando\n"
+    [es.bad_origin]="shell-utils-update: origin es %s (se esperaba %s); abortando\n"
+
+    [en.detached_head]="shell-utils-update: detached HEAD; check out a branch first\n"
+    [pt.detached_head]="shell-utils-update: HEAD destacado; faça checkout de uma branch primeiro\n"
+    [es.detached_head]="shell-utils-update: HEAD desacoplado; haga checkout de una rama primero\n"
+
+    [en.index_repairing]="shell-utils-update: corrupted Git index detected; repairing\n"
+    [pt.index_repairing]="shell-utils-update: índice Git corrompido detectado; reparando\n"
+    [es.index_repairing]="shell-utils-update: índice de Git corrupto detectado; reparando\n"
+
+    [en.index_repair_failed]="shell-utils-update: index repair failed\n"
+    [pt.index_repair_failed]="shell-utils-update: falha ao reparar o índice\n"
+    [es.index_repair_failed]="shell-utils-update: fallo al reparar el índice\n"
+
+    [en.index_unhealthy]="shell-utils-update: index still unhealthy after repair\n"
+    [pt.index_unhealthy]="shell-utils-update: índice ainda inválido após o reparo\n"
+    [es.index_unhealthy]="shell-utils-update: el índice sigue inválido tras la reparación\n"
+
+    [en.no_network]="shell-utils-update: could not reach origin (offline or timed out)\n"
+    [pt.no_network]="shell-utils-update: não foi possível alcançar o origin (offline ou tempo esgotado)\n"
+    [es.no_network]="shell-utils-update: no se pudo contactar con origin (sin conexión o tiempo agotado)\n"
+
+    [en.update_available]="shell_utils update available: %s commit(s) behind origin/%s\n"
+    [pt.update_available]="shell_utils: atualização disponível: %s commit(s) atrás de origin/%s\n"
+    [es.update_available]="shell_utils: actualización disponible: %s commit(s) detrás de origin/%s\n"
+
+    [en.up_to_date]="shell_utils is up to date (%s)\n"
+    [pt.up_to_date]="shell_utils está atualizado (%s)\n"
+    [es.up_to_date]="shell_utils está actualizado (%s)\n"
+
+    [en.tracked_discarded]="shell-utils-update: tracked edits in core will be discarded; patch saved to %s\n"
+    [pt.tracked_discarded]="shell-utils-update: edições rastreadas no core serão descartadas; patch salvo em %s\n"
+    [es.tracked_discarded]="shell-utils-update: las ediciones rastreadas en el core se descartarán; parche guardado en %s\n"
+
+    [en.untracked_discarded]="shell-utils-update: untracked/ignored files in core will be discarded; archive saved to %s\n"
+    [pt.untracked_discarded]="shell-utils-update: arquivos não rastreados/ignorados no core serão descartados; arquivo salvo em %s\n"
+    [es.untracked_discarded]="shell-utils-update: los archivos no rastreados/ignorados en el core se descartarán; archivo guardado en %s\n"
+
+    [en.archive_failed]="shell-utils-update: warning: could not archive untracked files; aborting to avoid data loss\n"
+    [pt.archive_failed]="shell-utils-update: aviso: não foi possível arquivar os arquivos não rastreados; abortando para evitar perda de dados\n"
+    [es.archive_failed]="shell-utils-update: aviso: no se pudieron archivar los archivos no rastreados; abortando para evitar pérdida de datos\n"
+
+    [en.purity_enforced]="shell_utils already up to date (%s); core purity enforced\n"
+    [pt.purity_enforced]="shell_utils já está atualizado (%s); pureza do core imposta\n"
+    [es.purity_enforced]="shell_utils ya está actualizado (%s); pureza del core impuesta\n"
+
+    [en.updated]="shell_utils updated to %s (core is clean)\n"
+    [pt.updated]="shell_utils atualizado para %s (core limpo)\n"
+    [es.updated]="shell_utils actualizado a %s (core limpio)\n"
+
+    [en.post_hook_failed]="shell-utils-update: post_update.sh failed\n"
+    [pt.post_hook_failed]="shell-utils-update: post_update.sh falhou\n"
+    [es.post_hook_failed]="shell-utils-update: post_update.sh falló\n"
+
+    [en.lock_busy]="shell-utils-update: another update is already running; skipping\n"
+    [pt.lock_busy]="shell-utils-update: outra atualização já está em andamento; pulando\n"
+    [es.lock_busy]="shell-utils-update: otra actualización ya está en curso; omitiendo\n"
+
+    [en.update_failed]="shell-utils-update: update failed; tree left as-is\n"
+    [pt.update_failed]="shell-utils-update: atualização falhou; árvore deixada como estava\n"
+    [es.update_failed]="shell-utils-update: la actualización falló; el árbol quedó como estaba\n"
+)
+
+# msg <key> [args...] — print the localized message, English fallback.
+msg() {
+    local key="$1"; shift
+    # shellcheck disable=SC2059 # format strings are ours, from MESSAGES
+    printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"
+}
+
 SHELL_UTILS_HOME="${SHELL_UTILS_HOME:-$HOME/.shell_utils}"
+USER_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/shell_utils"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/shell_utils"
 CONFIG_FILE="$CONFIG_DIR/shell_utils_update.conf"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/shell_utils"
-BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/shell_utils/backups"
+BACKUP_DIR="$USER_DATA_DIR/backups"
 LAST_CHECK_FILE="$STATE_DIR/last_update_check"
 LOCK_FILE="$STATE_DIR/update.lock"
 UPDATE_CHECK_INTERVAL="${UPDATE_CHECK_INTERVAL:-21600}" # 6 hours
-EXPECTED_REPO="${SHELL_UTILS_REPO:-felipefacundes/shell_utils}"
+EXPECTED_REPO="${SHELL_UTILS_REPO:-github.com/felipefacundes/shell_utils}"
+NET_TIMEOUT="${SHELL_UTILS_NET_TIMEOUT:-10}" # seconds, bounded network ops
+BACKUP_KEEP="${SHELL_UTILS_BACKUP_KEEP:-5}"
+[[ "$BACKUP_KEEP" =~ ^[0-9]+$ ]] || BACKUP_KEEP=5
 
 mode="auto"
 force=0
 for arg in "$@"; do
     case "$arg" in
-        --check|-c) mode="check" ;;
+        --check|-c) mode="check"; force=1 ;;
         --update) mode="update"; force=1 ;;
         --force) force=1 ;;
-        -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) printf 'shell-utils-update: unknown option: %s\n' "$arg" >&2; exit 2 ;;
+        -h|--help)
+            awk 'NR==1{next} /^# --- end of help ---/{exit} {sub(/^# ?/,""); print}' "$0"
+            exit 0 ;;
+        *) msg unknown_option "$arg" >&2; exit 2 ;;
     esac
 done
 
@@ -52,6 +173,8 @@ done
 auto_update="${SHELL_UTILS_AUTO_UPDATE:-}"
 if [[ -f "$CONFIG_FILE" ]]; then
     while IFS='=' read -r key value; do
+        key="${key//[[:space:]]/}"
+        value="${value//[[:space:]]/}"
         case "$key" in
             SHELL_UTILS_AUTO_UPDATE)
                 [[ -z "$auto_update" && "$value" == [01] ]] && auto_update="$value" ;;
@@ -66,7 +189,7 @@ if [[ "$mode" == "auto" && "$auto_update" != "1" ]]; then
     exit 0
 fi
 
-# --- interval gate, before any network ------------------------------------
+# --- interval gate, BEFORE any network ------------------------------------
 mkdir -p "$STATE_DIR" "$CONFIG_DIR" 2>/dev/null || true
 now="$(date +%s)"
 if [[ "$force" != 1 && -f "$LAST_CHECK_FILE" ]]; then
@@ -80,67 +203,167 @@ fi
 # --- single instance --------------------------------------------------------
 exec 9>"$LOCK_FILE" || exit 1
 if command -v flock >/dev/null 2>&1; then
-    flock -n 9 || exit 0
+    if ! flock -n 9; then
+        # Auto mode stays silent (another terminal is already updating);
+        # an explicit --check/--update deserves an answer, not a fake 0.
+        [[ "$mode" == "auto" ]] && exit 0
+        msg lock_busy >&2
+        exit 1
+    fi
 fi
 
+# --- repository presence + integrity (before any destructive step) --------
 git -C "$SHELL_UTILS_HOME" rev-parse --git-dir >/dev/null 2>&1 || {
-    printf 'shell-utils-update: %s is not a git checkout\n' "$SHELL_UTILS_HOME" >&2
+    msg not_a_checkout "$SHELL_UTILS_HOME" >&2
     exit 1
 }
 
-# Forks are legitimate: only warn when origin is not the expected repo,
-# and let SHELL_UTILS_REPO declare the fork explicitly.
+# Validate origin exactly: normalize https/ssh/git@ forms to host/path,
+# strip a trailing .git, and require an exact match. A substring check
+# would accept look-alikes such as evil.com/felipefacundes/shell_utils.
 origin_url="$(git -C "$SHELL_UTILS_HOME" remote get-url origin 2>/dev/null || true)"
-case "$origin_url" in
-    *"$EXPECTED_REPO"*) ;;
-    *) printf 'shell-utils-update: note: origin is %s (expected %s)\n' \
-           "${origin_url:-<none>}" "$EXPECTED_REPO" >&2 ;;
-esac
-
-branch="$(git -C "$SHELL_UTILS_HOME" symbolic-ref --short HEAD 2>/dev/null || echo main)"
-
-if ! git -C "$SHELL_UTILS_HOME" fetch --quiet origin "$branch" 2>/dev/null; then
-    printf 'shell-utils-update: could not reach origin (offline?)\n' >&2
+normalized="$origin_url"
+normalized="${normalized#https://}"
+normalized="${normalized#http://}"
+normalized="${normalized#ssh://}"
+normalized="${normalized#git://}"
+normalized="${normalized#git@}"
+# git@github.com:owner/repo -> github.com/owner/repo (colon before
+# the first slash only; a port or stray colon stays and fails the
+# exact match below, which is the strict behavior we want).
+if [[ "$normalized" =~ ^[^/]+: ]]; then
+    normalized="${normalized/:/\/}"
+fi
+normalized="${normalized%.git}"
+normalized="${normalized%/}"
+if [[ "$normalized" != "$EXPECTED_REPO" ]]; then
+    msg bad_origin "${origin_url:-<none>}" "$EXPECTED_REPO" >&2
     exit 1
 fi
-printf '%s\n' "$now" > "$LAST_CHECK_FILE"
+
+branch="$(git -C "$SHELL_UTILS_HOME" symbolic-ref --short HEAD 2>/dev/null || true)"
+if [[ -z "$branch" ]]; then
+    msg detached_head >&2
+    exit 1
+fi
+
+# --- index health check + auto repair -------------------------------------
+if ! git -C "$SHELL_UTILS_HOME" status >/dev/null 2>&1; then
+    msg index_repairing >&2
+    rm -f "$SHELL_UTILS_HOME/.git/index" "$SHELL_UTILS_HOME/.git/index.lock" 2>/dev/null
+    if ! git -C "$SHELL_UTILS_HOME" reset --quiet; then
+        msg index_repair_failed >&2
+        exit 1
+    fi
+    if ! git -C "$SHELL_UTILS_HOME" status >/dev/null 2>&1; then
+        msg index_unhealthy >&2
+        exit 1
+    fi
+fi
+
+# --- bounded fetch ---------------------------------------------------------
+fetch_cmd=(git -C "$SHELL_UTILS_HOME" fetch --quiet origin "$branch")
+if command -v timeout >/dev/null 2>&1; then
+    fetch_cmd=(timeout -k 1s "${NET_TIMEOUT}s" "${fetch_cmd[@]}")
+fi
+if ! GIT_TERMINAL_PROMPT=0 "${fetch_cmd[@]}" 2>/dev/null; then
+    msg no_network >&2
+    exit 1
+fi
+# --check is report-only: it does not stamp the last-check file.
+if [[ "$mode" != "check" ]]; then
+    printf '%s\n' "$now" > "$LAST_CHECK_FILE"
+fi
 
 local_head="$(git -C "$SHELL_UTILS_HOME" rev-parse HEAD)"
 remote_head="$(git -C "$SHELL_UTILS_HOME" rev-parse "origin/$branch" 2>/dev/null || echo "$local_head")"
 
-if [[ "$local_head" == "$remote_head" ]]; then
-    [[ "$mode" == "auto" ]] || printf 'shell_utils is up to date (%s)\n' "${local_head:0:8}"
-    exit 0
+if [[ "$local_head" != "$remote_head" ]]; then
+    behind="$(git -C "$SHELL_UTILS_HOME" rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo '?')"
+    msg update_available "$behind" "$branch"
 fi
 
-behind="$(git -C "$SHELL_UTILS_HOME" rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo '?')"
-printf 'shell_utils update available: %s commit(s) behind origin/%s\n' "$behind" "$branch"
-
 if [[ "$mode" == "check" ]]; then
+    if [[ "$local_head" == "$remote_head" ]]; then
+        msg up_to_date "${local_head:0:8}"
+        exit 0
+    fi
     exit 1
 fi
 if [[ "$mode" == "auto" && "$auto_update" != "1" ]]; then
     exit 0
 fi
 
-# Preserve local modifications as a patch before resetting.
+# --- accidental-loss safety net -------------------------------------------
+# Core purity is enforced below by 'reset --hard' + 'clean -fdx' — in
+# auto mode too, even when already up to date, so nothing survives in
+# the core. Before wiping, save:
+#   * tracked edits  -> a .patch file (binary-safe)
+#   * untracked and ignored files -> a .tar.gz
+# Both go under ~/.local/share/shell_utils/backups/, never into the core.
+mkdir -p "$BACKUP_DIR"
+timestamp="$(date +%Y%m%d%H%M%S)-$$"
+
 if ! git -C "$SHELL_UTILS_HOME" diff --quiet || \
    ! git -C "$SHELL_UTILS_HOME" diff --cached --quiet; then
-    mkdir -p "$BACKUP_DIR"
-    patch_file="$BACKUP_DIR/pre-update-$(date +%Y%m%d%H%M%S).patch"
-    git -C "$SHELL_UTILS_HOME" diff HEAD > "$patch_file"
-    printf 'shell-utils-update: local changes saved to %s\n' "$patch_file"
+    patch_file="$BACKUP_DIR/pre-update-$timestamp.patch"
+    git -C "$SHELL_UTILS_HOME" diff --binary HEAD > "$patch_file"
+    msg tracked_discarded "$patch_file"
 fi
 
-if git -C "$SHELL_UTILS_HOME" reset --hard --quiet "origin/$branch"; then
-    printf 'shell_utils updated to %s\n' "${remote_head:0:8}"
-    # Post-update hook: absolute path inside the framework config dir,
-    # only if the user created it deliberately. Never ./post_update.sh.
+# List exactly what 'clean -fdx' would remove, NUL-delimited so names
+# with spaces or leading dashes survive: untracked files plus ignored
+# files. Parsing 'git clean -n' output would break on spaces and on
+# localized messages, so ask ls-files instead.
+untracked_list="$(mktemp)"
+trap 'rm -f "$untracked_list"' EXIT
+{
+    git -C "$SHELL_UTILS_HOME" ls-files --others --exclude-standard -z
+    git -C "$SHELL_UTILS_HOME" ls-files --others --ignored --exclude-standard -z
+} > "$untracked_list"
+
+if [[ -s "$untracked_list" ]]; then
+    untracked_tar="$BACKUP_DIR/pre-update-untracked-$timestamp.tar.gz"
+    # --ignore-failed-read: a file may vanish mid-archive; still keep what
+    # we got. Archive paths relative to SHELL_UTILS_HOME so extraction is
+    # self-contained. --null -T reads the NUL-delimited list verbatim.
+    # --ignore-failed-read can make tar exit non-zero while still
+    # producing a usable archive, so judge the result, not the exit
+    # code — but size alone could bless a truncated file, so also
+    # verify the archive reads back cleanly before wiping anything.
+    tar -czf "$untracked_tar" -C "$SHELL_UTILS_HOME" \
+        --ignore-failed-read --null -T "$untracked_list" 2>/dev/null || true
+    if [[ -s "$untracked_tar" ]] && tar -tzf "$untracked_tar" >/dev/null 2>&1; then
+        msg untracked_discarded "$untracked_tar"
+    else
+        rm -f "$untracked_tar"
+        msg archive_failed >&2
+        exit 1
+    fi
+fi
+
+# Prune old backups, keeping the most recent BACKUP_KEEP of each kind.
+for pattern in 'pre-update-*.patch' 'pre-update-untracked-*.tar.gz'; do
+    # shellcheck disable=SC2012 # names are ours: timestamped, no spaces
+    ls -1t "$BACKUP_DIR"/$pattern 2>/dev/null | tail -n "+$((BACKUP_KEEP + 1))" |
+        while IFS= read -r old; do rm -f "$old"; done
+done
+
+# --- sovereign reset + clean ----------------------------------------------
+# 'reset --hard' overwrites tracked files; 'clean -fdx' removes untracked
+# and ignored files. Together they make the core match upstream exactly.
+if git -C "$SHELL_UTILS_HOME" reset --hard --quiet "origin/$branch" && \
+   git -C "$SHELL_UTILS_HOME" clean -fdx --quiet; then
+    if [[ "$local_head" == "$remote_head" ]]; then
+        msg purity_enforced "${remote_head:0:8}"
+    else
+        msg updated "${remote_head:0:8}"
+    fi
     post_hook="$CONFIG_DIR/post_update.sh"
     if [[ -x "$post_hook" ]]; then
-        "$post_hook" || printf 'shell-utils-update: post_update.sh failed\n' >&2
+        "$post_hook" || msg post_hook_failed >&2
     fi
     exit 0
 fi
-printf 'shell-utils-update: update failed; tree left as-is\n' >&2
+msg update_failed >&2
 exit 1
