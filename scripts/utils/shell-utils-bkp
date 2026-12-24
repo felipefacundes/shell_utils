@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# License: GPLv3
+# Credits: Felipe Facundes
+# shell-utils-bkp — backup manager for the shell_utils core, in the
+# spirit of godot-backup-manager: timestamped backups live in
+# ~/.cache/shell-utils-bkp/, and you can create, list, restore and
+# delete them. Restoring moves the current core aside first, so a
+# restore never destroys what was there.
+set -uo pipefail
+
+SHELL_UTILS_HOME="${SHELL_UTILS_HOME:-$HOME/.shell_utils}"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/shell-utils-bkp"
+mkdir -p "$CACHE_DIR"
+
+declare -A MESSAGES
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*)
+        MESSAGES=(
+            [created]="Backup criado: %s (%s)\n"
+            [failed]="Falha ao criar backup\n"
+            [none]="Nenhum backup em %s\n"
+            [list]="Backups disponíveis:\n"
+            [total]="Tamanho total: %s\n"
+            [restored]="Restaurado de %s; core anterior movido para %s\n"
+            [restore_failed]="Falha na restauração\n"
+            [deleted]="Backup deletado: %s\n"
+            [purged]="Todos os backups deletados.\n"
+            [confirm_purge]="Deletar TODOS os backups? [s/N] "
+            [confirm_restore]="Restaurar %s? O core atual será movido. [s/N] "
+            [cancelled]="Cancelado.\n"
+            [not_found]="Backup não encontrado: %s\n"
+            [invalid]="Seleção inválida\n"
+            [choose]="Digite o número: "
+            [core_missing]="Core não encontrado em %s\n"
+        ) ;;
+    es*)
+        MESSAGES=(
+            [created]="Copia creada: %s (%s)\n"
+            [failed]="Falló al crear la copia\n"
+            [none]="Sin copias en %s\n"
+            [list]="Copias disponibles:\n"
+            [total]="Tamaño total: %s\n"
+            [restored]="Restaurado desde %s; core anterior movido a %s\n"
+            [restore_failed]="Falló la restauración\n"
+            [deleted]="Copia eliminada: %s\n"
+            [purged]="Todas las copias eliminadas.\n"
+            [confirm_purge]="¿Eliminar TODAS las copias? [s/N] "
+            [confirm_restore]="¿Restaurar %s? El core actual será movido. [s/N] "
+            [cancelled]="Cancelado.\n"
+            [not_found]="Copia no encontrada: %s\n"
+            [invalid]="Selección inválida\n"
+            [choose]="Escriba el número: "
+            [core_missing]="Core no encontrado en %s\n"
+        ) ;;
+    *)
+        MESSAGES=(
+            [created]="Backup created: %s (%s)\n"
+            [failed]="Failed to create backup\n"
+            [none]="No backups in %s\n"
+            [list]="Available backups:\n"
+            [total]="Total size: %s\n"
+            [restored]="Restored from %s; previous core moved to %s\n"
+            [restore_failed]="Restore failed\n"
+            [deleted]="Backup deleted: %s\n"
+            [purged]="All backups deleted.\n"
+            [confirm_purge]="Delete ALL backups? [y/N] "
+            [confirm_restore]="Restore %s? Current core will be moved aside. [y/N] "
+            [cancelled]="Cancelled.\n"
+            [not_found]="Backup not found: %s\n"
+            [invalid]="Invalid selection\n"
+            [choose]="Enter number: "
+            [core_missing]="Core not found at %s\n"
+        ) ;;
+esac
+msg() { local k="$1"; shift; printf "${MESSAGES[$k]}" "$@"; }
+
+backups() { ls -1t "$CACHE_DIR"/shell_utils_*.tar.gz 2>/dev/null; }
+
+pick() { # interactive selection, prints chosen path
+    local -a list; mapfile -t list < <(backups)
+    ((${#list[@]})) || { msg none "$CACHE_DIR" >&2; return 1; }
+    if command -v gum >/dev/null 2>&1; then
+        printf '%s\n' "${list[@]##*/}" | gum choose || return 1
+    else
+        local i; for i in "${!list[@]}"; do printf '%d) %s\n' $((i+1)) "${list[i]##*/}" >&2; done
+        msg choose >&2; local n; read -r n
+        [[ "$n" =~ ^[0-9]+$ ]] && ((n>=1 && n<=${#list[@]})) || { msg invalid >&2; return 1; }
+        printf '%s\n' "${list[n-1]##*/}"
+    fi
+}
+
+resolve() { # name, number or path -> full path
+    local -a list; local arg="${1:-}"; mapfile -t list < <(backups)
+    [[ -f "$arg" ]] && { printf '%s\n' "$arg"; return; }
+    [[ -f "$CACHE_DIR/$arg" ]] && { printf '%s\n' "$CACHE_DIR/$arg"; return; }
+    if [[ "$arg" =~ ^[0-9]+$ ]] && ((arg>=1 && arg<=${#list[@]})); then
+        printf '%s\n' "${list[arg-1]}"; return
+    fi
+    return 1
+}
+
+confirm() { local a; printf '%s' "$1" >&2; read -r a; [[ "$a" =~ ^([yYsS]|sim|si|sí|yes)$ ]]; }
+
+cmd_create() {
+    [[ -d "$SHELL_UTILS_HOME" ]] || { msg core_missing "$SHELL_UTILS_HOME" >&2; exit 1; }
+    local stamp file
+    stamp="$(date +%Y-%m-%d_%H-%M-%S)"
+    file="$CACHE_DIR/shell_utils_$stamp.tar.gz"
+    if tar --exclude='.shell_utils/.git' -czf "$file" -C "$HOME" .shell_utils 2>/dev/null \
+       && [[ -s "$file" ]] && tar -tzf "$file" >/dev/null 2>&1; then
+        msg created "$file" "$(du -h "$file" | cut -f1)"
+    else
+        rm -f "$file"; msg failed >&2; exit 1
+    fi
+}
+
+cmd_list() {
+    local -a list; mapfile -t list < <(backups)
+    ((${#list[@]})) || { msg none "$CACHE_DIR"; return 0; }
+    msg list
+    local i; for i in "${!list[@]}"; do
+        printf '%d) %s  %s\n' $((i+1)) "${list[i]##*/}" "$(du -h "${list[i]}" | cut -f1)"
+    done
+    msg total "$(du -sh "$CACHE_DIR" | cut -f1)"
+}
+
+cmd_restore() {
+    local name file
+    name="${1:-$(pick)}" || exit 1
+    file="$(resolve "$name")" || { msg not_found "$name" >&2; exit 1; }
+    confirm "$(msg confirm_restore "${file##*/}")" || { msg cancelled; exit 0; }
+    local aside="$HOME/.shell_utils_backup_$(date +%Y-%m-%d_%H-%M-%S)"
+    [[ -d "$SHELL_UTILS_HOME" ]] && mv "$SHELL_UTILS_HOME" "$aside"
+    if tar -xzf "$file" -C "$HOME" && [[ -d "$SHELL_UTILS_HOME" ]]; then
+        msg restored "${file##*/}" "$aside"
+    else
+        msg restore_failed >&2
+        [[ -d "$aside" && ! -d "$SHELL_UTILS_HOME" ]] && mv "$aside" "$SHELL_UTILS_HOME"
+        exit 1
+    fi
+}
+
+cmd_delete() {
+    local name file
+    name="${1:-$(pick)}" || exit 1
+    file="$(resolve "$name")" || { msg not_found "$name" >&2; exit 1; }
+    rm -f -- "$file" && msg deleted "${file##*/}"
+}
+
+cmd_purge() {
+    confirm "$(msg confirm_purge)" || { msg cancelled; exit 0; }
+    rm -f -- "$CACHE_DIR"/shell_utils_*.tar.gz
+    msg purged
+}
+
+case "${1:-create}" in
+    create|--create) cmd_create ;;
+    list|--list|-l) cmd_list ;;
+    restore|--restore) shift; cmd_restore "${1:-}" ;;
+    delete|--delete|rm) shift; cmd_delete "${1:-}" ;;
+    purge|--purge) cmd_purge ;;
+    --help|-h)
+        cat <<'EOF'
+shell-utils-bkp — backup manager for the shell_utils core.
+Backups live in ~/.cache/shell-utils-bkp/ (timestamped tar.gz,
+core without .git), like godot-backup-manager does for projects.
+
+Usage:
+  shell-utils-bkp [create]        create a backup (default)
+  shell-utils-bkp list            list backups with sizes
+  shell-utils-bkp restore [n|file] restore (interactive if omitted);
+                                   current core is moved aside first
+  shell-utils-bkp delete [n|file]  delete one backup
+  shell-utils-bkp purge           delete all backups (confirmed)
+EOF
+        ;;
+    *) msg invalid >&2; exit 2 ;;
+esac
