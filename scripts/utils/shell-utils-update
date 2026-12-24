@@ -9,8 +9,15 @@
 #   touches. This is documented in README.md.
 #
 # Safety contract (v3 — hybrid, sovereign-pure-core):
-#   * Opt-in: automatic mode does nothing unless SHELL_UTILS_AUTO_UPDATE=1
-#     (environment or ~/.config/shell_utils/shell_utils_update.conf).
+#   * Opt-in: automatic mode does nothing unless SHELL_UTILS_AUTO_UPDATE
+#     is 1 or more (environment or the config file). Human fallibility
+#     is assumed: any value >= 1 means active, 0 means inactive. The
+#     config file is created automatically on first run, enabled.
+#   * SHELL_UTILS_AUTO_BACKUP (default 1, >= 1 active, 0 inactive)
+#     controls BOTH backups: the tracked-edits patch and the
+#     untracked-files tarball. Backups still only happen under the
+#     conditions below; turning them off is the user's right, and
+#     the core is wiped either way.
 #   * The interval check runs BEFORE any network access, so opening a
 #     terminal inside the interval costs zero latency. --check and
 #     --update ignore the interval: asking explicitly always answers.
@@ -169,28 +176,55 @@ for arg in "$@"; do
     esac
 done
 
-# --- config (whitelist parse) ---------------------------------------------
+# --- config: auto-create, then whitelist parse ----------------------------
+# The config file is created on first run, enabled: the script is
+# called with no arguments from the loader, and without this file
+# auto mode would silently never update (the Termux symptom).
+mkdir -p "$CONFIG_DIR" "$STATE_DIR" 2>/dev/null || true
+if [[ ! -f "$CONFIG_FILE" ]]; then
+    {
+        printf '# shell_utils update configuration.\n'
+        printf '# SHELL_UTILS_AUTO_UPDATE: 0 = disabled, 1 or more = enabled.\n'
+        printf 'SHELL_UTILS_AUTO_UPDATE=1\n'
+        printf '# Seconds between automatic checks (0 = check every time).\n'
+        printf 'UPDATE_CHECK_INTERVAL=21600\n'
+        printf '# SHELL_UTILS_AUTO_BACKUP: 0 = no backups at all (neither the\n'
+        printf '# tracked-edits patch nor the untracked-files tarball) before\n'
+        printf '# the core is wiped, 1 or more = backup.\n'
+        printf 'SHELL_UTILS_AUTO_BACKUP=1\n'
+    } >| "$CONFIG_FILE" 2>/dev/null || true
+fi
+
 auto_update="${SHELL_UTILS_AUTO_UPDATE:-}"
+auto_backup="${SHELL_UTILS_AUTO_BACKUP:-}"
 if [[ -f "$CONFIG_FILE" ]]; then
     while IFS='=' read -r key value; do
         key="${key//[[:space:]]/}"
         value="${value//[[:space:]]/}"
         case "$key" in
             SHELL_UTILS_AUTO_UPDATE)
-                [[ -z "$auto_update" && "$value" == [01] ]] && auto_update="$value" ;;
+                [[ -z "$auto_update" && "$value" =~ ^[0-9]+$ ]] && auto_update="$value" ;;
+            SHELL_UTILS_AUTO_BACKUP)
+                [[ -z "$auto_backup" && "$value" =~ ^[0-9]+$ ]] && auto_backup="$value" ;;
             UPDATE_CHECK_INTERVAL)
                 [[ "$value" =~ ^[0-9]+$ ]] && UPDATE_CHECK_INTERVAL="$value" ;;
         esac
     done < "$CONFIG_FILE"
 fi
-auto_update="${auto_update:-0}"
+# Human fallibility: any value >= 1 is active; only 0 (or garbage,
+# treated as 0 for auto-update and as the default 1 for backup) is off.
+[[ "$auto_update" =~ ^[0-9]+$ ]] || auto_update=0
+[[ "$auto_backup" =~ ^[0-9]+$ ]] || auto_backup=1
+if (( auto_update >= 1 )); then auto_update=1; else auto_update=0; fi
+if (( auto_backup >= 1 )); then auto_backup=1; else auto_backup=0; fi
 
 if [[ "$mode" == "auto" && "$auto_update" != "1" ]]; then
     exit 0
 fi
 
 # --- interval gate, BEFORE any network ------------------------------------
-mkdir -p "$STATE_DIR" "$CONFIG_DIR" 2>/dev/null || true
+# UPDATE_CHECK_INTERVAL=0 (or 1) never holds the gate: now-last is
+# never negative, so every call proceeds to fetch and update.
 now="$(date +%s)"
 if [[ "$force" != 1 && -f "$LAST_CHECK_FILE" ]]; then
     last="$(cat "$LAST_CHECK_FILE" 2>/dev/null || echo 0)"
@@ -201,7 +235,7 @@ if [[ "$force" != 1 && -f "$LAST_CHECK_FILE" ]]; then
 fi
 
 # --- single instance --------------------------------------------------------
-exec 9>"$LOCK_FILE" || exit 1
+exec 9>|"$LOCK_FILE" || exit 1
 if command -v flock >/dev/null 2>&1; then
     if ! flock -n 9; then
         # Auto mode stays silent (another terminal is already updating);
@@ -272,7 +306,7 @@ if ! GIT_TERMINAL_PROMPT=0 "${fetch_cmd[@]}" 2>/dev/null; then
 fi
 # --check is report-only: it does not stamp the last-check file.
 if [[ "$mode" != "check" ]]; then
-    printf '%s\n' "$now" > "$LAST_CHECK_FILE"
+    printf '%s\n' "$now" >| "$LAST_CHECK_FILE"
 fi
 
 local_head="$(git -C "$SHELL_UTILS_HOME" rev-parse HEAD)"
@@ -304,10 +338,11 @@ fi
 mkdir -p "$BACKUP_DIR"
 timestamp="$(date +%Y%m%d%H%M%S)-$$"
 
-if ! git -C "$SHELL_UTILS_HOME" diff --quiet || \
-   ! git -C "$SHELL_UTILS_HOME" diff --cached --quiet; then
+if [[ "$auto_backup" == "1" ]] && \
+   { ! git -C "$SHELL_UTILS_HOME" diff --quiet || \
+     ! git -C "$SHELL_UTILS_HOME" diff --cached --quiet; }; then
     patch_file="$BACKUP_DIR/pre-update-$timestamp.patch"
-    git -C "$SHELL_UTILS_HOME" diff --binary HEAD > "$patch_file"
+    git -C "$SHELL_UTILS_HOME" diff --binary HEAD >| "$patch_file"
     msg tracked_discarded "$patch_file"
 fi
 
@@ -315,14 +350,14 @@ fi
 # with spaces or leading dashes survive: untracked files plus ignored
 # files. Parsing 'git clean -n' output would break on spaces and on
 # localized messages, so ask ls-files instead.
-untracked_list="$(mktemp)"
+untracked_list="$(mktemp)" || { msg archive_failed >&2; exit 1; }
 trap 'rm -f "$untracked_list"' EXIT
 {
     git -C "$SHELL_UTILS_HOME" ls-files --others --exclude-standard -z
     git -C "$SHELL_UTILS_HOME" ls-files --others --ignored --exclude-standard -z
-} > "$untracked_list"
+} >| "$untracked_list"
 
-if [[ -s "$untracked_list" ]]; then
+if [[ "$auto_backup" == "1" && -s "$untracked_list" ]]; then
     untracked_tar="$BACKUP_DIR/pre-update-untracked-$timestamp.tar.gz"
     # --ignore-failed-read: a file may vanish mid-archive; still keep what
     # we got. Archive paths relative to SHELL_UTILS_HOME so extraction is
