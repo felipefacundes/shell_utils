@@ -11,9 +11,9 @@
 #   * No network, no clone, no rc rewriting, no history mutation at startup,
 #     except the updater below, which gates itself by its config file
 #     (~/.config/shell_utils/shell_utils_update.conf, auto-created enabled;
-#     SHELL_UTILS_AUTO_UPDATE=0 there disables it). Other extras are
-#     opt-in: SHELL_UTILS_ASCII=1, SHELL_UTILS_HISTORY_SECURITY=1,
-#     SHELL_UTILS_SMARTCD=1.
+#     SHELL_UTILS_AUTO_UPDATE=0 there disables it). Tools that manage
+#     their own config files are called unconditionally and decide
+#     for themselves; the loader invents no gates for them.
 #   * A broken module is reported by name and skipped; the shell survives.
 #   * SHELL_UTILS_PROFILE=minimal loads priority+variables only.
 #     SHELL_UTILS_DEBUG=1 prints per-module load time.
@@ -120,39 +120,22 @@ for _shell_utils_category in $_shell_utils_categories; do
 done
 unset _shell_utils_category _shell_utils_categories
 
-# Interactive-only, opt-in extras. Nothing here runs by default:
-# a shell prompt must never wait on the network or a pager.
+# Framework tools that manage their own configuration files under
+# ~/.config/shell_utils/ are called unconditionally, exactly as the
+# original loader did: each script reads its own config and decides
+# whether to act (history-security.conf, ascii_themes_select.conf,
+# shell_utils_update.conf, smartcd/smartcd.conf). Inventing loader
+# environment gates for them silently disabled working tools.
+"$SHELL_UTILS_HOME/scripts/utils/shell-history-security" || true
 if [[ "$-" == *i* ]]; then
-    if [[ "${SHELL_UTILS_HISTORY_SECURITY:-}" == "1" ]]; then
-        "$SHELL_UTILS_HOME/scripts/utils/shell-history-security" || true
-    fi
-    # ASCII theme: on when SHELL_UTILS_ASCII=1, or when the user
-    # already has a theme config (that file IS their opt-in; the old
-    # loader always ran it). SHELL_UTILS_ASCII=0 forces it off.
-    if [[ "${SHELL_UTILS_ASCII:-}" == "1" ]] || \
-       { [[ "${SHELL_UTILS_ASCII:-}" != "0" ]] && \
-         [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/shell_utils/ascii_themes_select.conf" ]]; }; then
-        "$SHELL_UTILS_HOME/scripts/utils/ascii-theme-select" || true
-    fi
-    # Auto-update: always call the updater with no arguments; IT reads
-    # the config and decides (auto-create enabled, interval gate before
-    # any network). Gating here on the environment variable was the bug
-    # that made auto-update silently never run for config-only users.
-    if [[ -x "$SHELL_UTILS_HOME/scripts/utils/shell-utils-update" ]]; then
-        "$SHELL_UTILS_HOME/scripts/utils/shell-utils-update" || true
-    fi
-    if [[ "${SHELL_UTILS_SMARTCD:-}" == "1" && -n "${BASH_VERSION:-}" \
-          && -f "$SHELL_UTILS_HOME/utilities/sources/install-bash-smartcd" ]]; then
-        # shellcheck source=/dev/null
-        . "$SHELL_UTILS_HOME/utilities/sources/install-bash-smartcd" || true
-    fi
-    if [[ "${SHELL_UTILS_SU_ALIAS:-}" == "1" ]]; then
-        alias su='shell-utils'
-    fi
+    "$SHELL_UTILS_HOME/scripts/utils/ascii-theme-select" || true
+    "$SHELL_UTILS_HOME/scripts/utils/shell-utils-update" || true
 fi
-
-if [[ -n "${TERMUX_VERSION:-}" && "${SHELL_UTILS_TERMUX_CD:-}" == "1" \
-      && -d /sdcard ]]; then
+if [[ -n "${BASH_VERSION:-}" && -f "$SHELL_UTILS_HOME/utilities/sources/install-bash-smartcd" ]]; then
+    # shellcheck source=/dev/null
+    . "$SHELL_UTILS_HOME/utilities/sources/install-bash-smartcd" || true
+fi
+if [[ -n "${TERMUX_VERSION:-}" && -d /sdcard ]]; then
     cd /sdcard || true
 fi
 

@@ -31,7 +31,7 @@ _shell_utils_path_add() {
 }
 for _shell_utils_dir in \
     "$HOME/.local/bin" "$HOME/.local/scripts" \
-    "$SHELL_UTILS/bin" "$SHELL_UTILS/scripts" \
+    "$SHELL_UTILS/scripts" \
     "$SHELL_UTILS_USERS/scripts" "$SHELL_UTILS/scripts/utils" "$SHELL_UTILS_USERS/scripts/utils" \
     "$SHELL_UTILS/scripts/Freds_img" \
     "$HOME/.local/share/gem/ruby/3.0.0/bin" \

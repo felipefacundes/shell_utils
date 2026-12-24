@@ -6,9 +6,8 @@
 #
 # The updater runs at startup and gates itself by its config file
 # (~/.config/shell_utils/shell_utils_update.conf, auto-created enabled;
-# SHELL_UTILS_AUTO_UPDATE=0 there disables it). Other extras are opt-in:
-#   set -gx SHELL_UTILS_ASCII 1
-#   set -gx SHELL_UTILS_HISTORY_SECURITY 1
+# SHELL_UTILS_AUTO_UPDATE=0 there disables it). Tools managing their
+# own config files are called unconditionally and decide themselves.
 #   set -gx SHELL_UTILS_PROFILE minimal   # priority+variables only
 #   set -gx SHELL_UTILS_DEBUG 1           # per-module load report
 #   set -gx SHELL_UTILS_QUIET 1           # silence load warnings
@@ -81,33 +80,13 @@ for category in $categories
 end
 functions -e __shell_utils_load_dir
 
-# Interactive-only, opt-in extras. A prompt must never wait on network.
-if test "$SHELL_UTILS_HISTORY_SECURITY" = 1
-    "$SHELL_UTILS_HOME/scripts/utils/shell-history-security"; or true
-end
-# ASCII theme: on with SHELL_UTILS_ASCII=1 or an existing theme
-# config (that file is the user's opt-in). =0 forces it off.
-set -l _su_ascii_conf $HOME/.config/shell_utils/ascii_themes_select.conf
-if set -q XDG_CONFIG_HOME; and test -n "$XDG_CONFIG_HOME"
-    set _su_ascii_conf $XDG_CONFIG_HOME/shell_utils/ascii_themes_select.conf
-end
-if test "$SHELL_UTILS_ASCII" = 1; or test "$SHELL_UTILS_ASCII" != 0 -a -f "$_su_ascii_conf"
-    "$SHELL_UTILS_HOME/scripts/utils/ascii-theme-select"; or true
-end
-set -e _su_ascii_conf
-# Auto-update: always call the updater with no arguments; IT reads the
-# config and decides. Gating here on the environment variable was the
-# bug that made auto-update silently never run for config-only users.
-if test -x "$SHELL_UTILS_HOME/scripts/utils/shell-utils-update"
-    "$SHELL_UTILS_HOME/scripts/utils/shell-utils-update"; or true
-end
-if test "$SHELL_UTILS_SU_ALIAS" = 1
-    alias su 'shell-utils'
-end
-if test "$SHELL_UTILS_FISH_BIND" = 1
-    bind \ex 'commands; commandline -f execute'
-end
-
-if set -q TERMUX_VERSION; and test "$SHELL_UTILS_TERMUX_CD" = 1; and test -d /sdcard
+# Framework tools that manage their own configuration files under
+# ~/.config/shell_utils/ are called unconditionally: each script
+# reads its own config and decides whether to act. Inventing loader
+# environment gates for them silently disabled working tools.
+"$SHELL_UTILS_HOME/scripts/utils/shell-history-security"; or true
+"$SHELL_UTILS_HOME/scripts/utils/ascii-theme-select"; or true
+"$SHELL_UTILS_HOME/scripts/utils/shell-utils-update"; or true
+if set -q TERMUX_VERSION; and test -d /sdcard
     cd /sdcard; or true
 end

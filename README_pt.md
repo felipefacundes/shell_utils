@@ -125,14 +125,12 @@ shell-utils run png2godotpng -- --dry-run       # prévia
 shell-utils run png2godotpng --yes -- .         # só com aprovação do usuário
 ```
 
-O atalho opcional `su` é opt-in (`SHELL_UTILS_SU_ALIAS=1`), porque
-`su` é comando do sistema.
 
 ## 📁 Estrutura de diretórios
 
 ```bash
 ~/.shell_utils/
-├── bin/shell-utils        # o CLI
+├── scripts/shell-utils        # o CLI
 ├── shell_utils.sh         # loader bash/zsh
 ├── shell_utils.fish       # loader fish (seguro em conf.d: return, nunca exit)
 ├── priority/              # carrega primeiro
@@ -221,13 +219,9 @@ Nada abaixo roda sem você definir a variável:
 | Variável | Efeito |
 |---|---|
 | `SHELL_UTILS_AUTO_UPDATE=1` | checagem de update (intervalo antes da rede; alterações locais salvas como patch antes de qualquer reset) |
-| `SHELL_UTILS_ASCII=1` | saudação em arte ASCII |
-| `SHELL_UTILS_HISTORY_SECURITY=1` | mascara segredos no histórico |
-| `SHELL_UTILS_SMARTCD=1` | integração smartcd (zsh) |
 | `SHELL_UTILS_PROFILE=minimal` | carrega só priority + variables |
 | `SHELL_UTILS_DEBUG=1` | relatório/tempo por módulo |
 | `SHELL_UTILS_QUIET=1` | silencia mensagens do loader |
-| `SHELL_UTILS_SU_ALIAS=1` | atalho `su` para o CLI |
 | `SHELL_UTILS_HOME=/caminho` | localização do framework |
 
 ## 🔐 Notas de segurança

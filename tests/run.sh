@@ -84,22 +84,22 @@ check "palette keys unique" bash -c '
     [[ $(echo "$keys" | wc -l) -eq $(echo "$keys" | sort -u | wc -l) ]]'
 
 # --- CLI contract -----------------------------------------------------------
-check "cli --version" bin/shell-utils --version
+check "cli --version" scripts/shell-utils --version
 list_json_ok() {
-    bin/shell-utils list --json | python3 -c '
+    scripts/shell-utils list --json | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 assert d["count"] > 100 and len(d["entries"]) == d["count"]
 '
 }
 check "cli list --json is valid JSON" list_json_ok
-check "cli search" bash -c 'bin/shell-utils search spritesheet | grep -q spritesheet-generator'
-check "cli show" bash -c 'bin/shell-utils show spritesheet-generator | grep -qi sprite'
+check "cli search" bash -c 'scripts/shell-utils search spritesheet | grep -q spritesheet-generator'
+check "cli show" bash -c 'scripts/shell-utils show spritesheet-generator | grep -qi sprite'
 check "cli run refuses destructive without --yes" bash -c \
-    'bin/shell-utils run flush-nft >/dev/null 2>&1; [[ $? -eq 3 ]]'
-check "cli completion bash" bash -c 'bin/shell-utils completion bash | grep -q shell-utils'
-check "cli completion fish" bash -c 'bin/shell-utils completion fish | grep -q shell-utils'
-check "cli doctor runs" bash -c 'bin/shell-utils doctor --json | python3 -c "import json,sys; json.load(sys.stdin)"'
+    'scripts/shell-utils run flush-nft >/dev/null 2>&1; [[ $? -eq 3 ]]'
+check "cli completion bash" bash -c 'scripts/shell-utils completion bash | grep -q shell-utils'
+check "cli completion fish" bash -c 'scripts/shell-utils completion fish | grep -q shell-utils'
+check "cli doctor runs" bash -c 'scripts/shell-utils doctor --json | python3 -c "import json,sys; json.load(sys.stdin)"'
 
 # --- isolated HOME: install + load in each shell ---------------------------
 TMPHOME="$(mktemp -d)"

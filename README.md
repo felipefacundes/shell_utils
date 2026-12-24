@@ -121,14 +121,12 @@ shell-utils run png2godotpng -- --dry-run       # preview
 shell-utils run png2godotpng --yes -- .         # only with user approval
 ```
 
-The optional `su` shortcut is opt-in (`SHELL_UTILS_SU_ALIAS=1`),
-because `su` is a system command.
 
 ## 📁 Directory structure
 
 ```bash
 ~/.shell_utils/
-├── bin/shell-utils        # the CLI
+├── scripts/shell-utils        # the CLI
 ├── shell_utils.sh         # bash/zsh loader
 ├── shell_utils.fish       # fish loader (conf.d safe: return, never exit)
 ├── priority/              # loaded first
@@ -216,13 +214,9 @@ Nothing below runs unless you set the variable:
 | Variable | Effect |
 |---|---|
 | auto-update (config) | the loader calls `shell-utils-update` with no arguments; it auto-creates `~/.config/shell_utils/shell_utils_update.conf` enabled (`SHELL_UTILS_AUTO_UPDATE=1`, `UPDATE_CHECK_INTERVAL=21600`, `SHELL_UTILS_AUTO_BACKUP=1`), checks the interval before any network, keeps the core pure and saves local changes as patch/tarball backups first; set `SHELL_UTILS_AUTO_UPDATE=0` in the config to disable |
-| `SHELL_UTILS_ASCII=1` | ASCII-art greeting |
-| `SHELL_UTILS_HISTORY_SECURITY=1` | mask secrets in shell history |
-| `SHELL_UTILS_SMARTCD=1` | smartcd integration (zsh) |
 | `SHELL_UTILS_PROFILE=minimal` | load only priority + variables |
 | `SHELL_UTILS_DEBUG=1` | per-module load report/timing |
 | `SHELL_UTILS_QUIET=1` | silence loader messages |
-| `SHELL_UTILS_SU_ALIAS=1` | `su` shortcut for the CLI |
 | `SHELL_UTILS_HOME=/path` | framework location |
 
 ## 🔐 Security notes

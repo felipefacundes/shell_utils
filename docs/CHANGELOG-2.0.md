@@ -9,7 +9,7 @@ Diff completo em `shell_utils-2.0.diff`. Relatórios de auditoria
 
 - **663 arquivos** tocados (653 modificados, 9 novos conjuntos,
   1 renomeado), ~4.100 inserções / ~4.950 deleções no diff rastreado.
-- Novo CLI `bin/shell-utils` (list/search/show/run/catalog/doctor/
+- Novo CLI `scripts/shell-utils` (list/search/show/run/catalog/doctor/
   lint/bench/env/completion/new/test), contrato para agentes em
   `docs/AI-AGENTS.md`, migração em `docs/MIGRATION.md`, suíte em
   `tests/run.sh` + CI em `.github/workflows/tests.yml`.
@@ -192,7 +192,7 @@ Diff completo em `shell_utils-2.0.diff`. Relatórios de auditoria
 
 | Tipo | Arquivo | +/− |
 |---|---|---|
-| A | `bin/shell-utils` | +858/−0 |
+| A | `scripts/shell-utils` | +858/−0 |
 
 ### Completions (9)
 

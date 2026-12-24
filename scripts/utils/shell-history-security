@@ -4,8 +4,8 @@
 # they become rm_locked/mv_locked (commands that do not exist), and
 # /dev/sdX device paths are masked.
 #
-# Opt-in only: the loader runs this solely when
-# SHELL_UTILS_HISTORY_SECURITY=1. Config
+# The loader calls this unconditionally; this script manages its
+# own config and decides. Config
 # (~/.config/shell_utils/history-security.conf, HISTORY_SECURITY=0|1)
 # is parsed with a whitelist, never sourced. Files are replaced
 # atomically under flock, preserving permissions, and only when the
@@ -18,7 +18,7 @@ CONFIG_FILE="$CONFIG_DIR/history-security.conf"
 mkdir -p "$CONFIG_DIR" 2>/dev/null || true
 if [[ ! -f "$CONFIG_FILE" ]]; then
     printf '# Set HISTORY_SECURITY to 1 to enable, 0 to disable.\nHISTORY_SECURITY=1\n' \
-        > "$CONFIG_FILE" 2>/dev/null || true
+        >| "$CONFIG_FILE" 2>/dev/null || true
 fi
 
 enabled=1

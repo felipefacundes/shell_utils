@@ -597,9 +597,9 @@ def cmd_doctor(args, root: Path) -> int:
 
 def cmd_bench(args, root: Path) -> int:
     results = {}
-    env = dict(os.environ, SHELL_UTILS_HOME=str(root),
-               SHELL_UTILS_NO_UPDATE="1", SHELL_UTILS_NO_ASCII="1",
-               SHELL_UTILS_NO_HISTORY_SECURITY="1", TERM="xterm-256color")
+    # Non-interactive probes: ascii/update only run interactively;
+    # history-security manages its own config. No invented gates.
+    env = dict(os.environ, SHELL_UTILS_HOME=str(root), TERM="xterm-256color")
     probes = {
         "bash": ["bash", "-c", f'source "{root}/shell_utils.sh"'],
         "zsh": ["zsh", "-c", f'source "{root}/shell_utils.sh"'],

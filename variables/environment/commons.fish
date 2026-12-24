@@ -22,7 +22,7 @@ end
 # files named find/curl/dd/ssh that would shadow system commands.
 # fish_add_path is idempotent: reloading never grows PATH.
 fish_add_path --append $HOME/.local/bin $HOME/.local/scripts \
-    $SHELL_UTILS/bin $SHELL_UTILS/scripts $SHELL_UTILS_USERS/scripts \
+    $SHELL_UTILS/scripts $SHELL_UTILS_USERS/scripts \
     $SHELL_UTILS/scripts/utils \
     $SHELL_UTILS_USERS/scripts/utils $SHELL_UTILS/scripts/Freds_img \
     $HOME/.local/share/gem/ruby/3.0.0/bin $PYENV_ROOT/bin $HOME/.perl5/bin

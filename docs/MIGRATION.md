@@ -19,7 +19,6 @@ They now mean the system command; the framework variant has a new name:
 | `reboot` / `shutdown` / `poweroff` | system commands | `reboot_wait` / `shutdown_wait` / `poweroff_wait` |
 
 `desligar`/`des` still point to the delayed shutdown. The optional
-`su` shortcut for the new CLI is opt-in: `SHELL_UTILS_SU_ALIAS=1`
 (the CLI itself is `shell-utils`, because `su` is a system command).
 
 ## Startup extras are opt-in now
@@ -30,9 +29,6 @@ at startup unless you ask:
 | Variable | Effect |
 |---|---|
 | `SHELL_UTILS_AUTO_UPDATE=1` | check for updates (interval first, then network) |
-| `SHELL_UTILS_ASCII=1` | ASCII art greeting (also on automatically when your theme config already exists; `=0` forces off) |
-| `SHELL_UTILS_HISTORY_SECURITY=1` | mask secrets in shell history |
-| `SHELL_UTILS_SMARTCD=1` | smartcd integration (zsh) |
 | `SHELL_UTILS_PROFILE=minimal` | load only priority + variables |
 | `SHELL_UTILS_DEBUG=1` | per-module load timing |
 | `SHELL_UTILS_QUIET=1` | suppress loader messages |
