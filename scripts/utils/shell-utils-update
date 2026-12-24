@@ -393,9 +393,9 @@ done
 # and ignored files. Together they make the core match upstream exactly.
 if git -C "$SHELL_UTILS_HOME" reset --hard --quiet "origin/$branch" && \
    git -C "$SHELL_UTILS_HOME" clean -fdx --quiet; then
-    if [[ "$local_head" == "$remote_head" ]]; then
-        msg purity_enforced "${remote_head:0:8}"
-    else
+    # Already up to date: say nothing. Purity was still enforced
+    # above; announcing it every shell only pollutes the terminal.
+    if [[ "$local_head" != "$remote_head" ]]; then
         msg updated "${remote_head:0:8}"
     fi
     post_hook="$CONFIG_DIR/post_update.sh"

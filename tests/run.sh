@@ -141,7 +141,7 @@ ascii_config_optin() {
         bash --norc -ic 'source ~/.shell_utils/shell_utils.sh' </dev/null 2>&1)
     grep -q ASCII-THEME-RAN <<<"$out" || { echo "$out" | head -20; return 1; }
 }
-check "existing ascii theme config starts the theme" ascii_config_optin
+check "loader calls ascii theme unconditionally (script manages its config)" ascii_config_optin
 if command -v zsh >/dev/null; then
     load_zsh() {
         timeout 30 env -i HOME="$TMPHOME" PATH="$PATH" TERM=xterm zsh -ic '
