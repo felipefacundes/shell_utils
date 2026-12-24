@@ -3,24 +3,63 @@
 # Exit codes: 0 running · 1 not running · 2 stale lock (lock file
 # present but no pacman process — the state that needs attention).
 # Usage: pacman-is-active [--quiet]
+# Messages in English, Portuguese and Spanish, chosen by the system
+# language (LC_ALL/LC_MESSAGES/LANG), English as fallback, via the
+# MESSAGES associative array (declare -A).
 # License: GPLv3 · Credits: Felipe Facundes
+# --- end of help ---
 set -uo pipefail
+
+# --- i18n: en / pt / es by system language, English fallback --------------
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.unknown_option]="pacman-is-active: unknown option: %s\n"
+    [pt.unknown_option]="pacman-is-active: opção desconhecida: %s\n"
+    [es.unknown_option]="pacman-is-active: opción desconocida: %s\n"
+
+    [en.running]="pacman is running (PID: %s)\n"
+    [pt.running]="pacman está em execução (PID: %s)\n"
+    [es.running]="pacman está en ejecución (PID: %s)\n"
+
+    [en.stale_lock]="stale lock: %s exists but pacman is not running\n"
+    [pt.stale_lock]="lock obsoleto: %s existe, mas o pacman não está em execução\n"
+    [es.stale_lock]="lock obsoleto: %s existe, pero pacman no está en ejecución\n"
+
+    [en.not_active]="pacman is not active\n"
+    [pt.not_active]="pacman não está ativo\n"
+    [es.not_active]="pacman no está activo\n"
+)
+
+# msg <key> [args...] — print the localized message, English fallback.
+msg() {
+    local key="$1"; shift
+    # shellcheck disable=SC2059 # format strings are ours, from MESSAGES
+    printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]}}" "$@"
+}
+
 quiet=0
 case "${1:-}" in
     --quiet|-q) quiet=1 ;;
-    -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)
+        awk 'NR==1{next} /^# --- end of help ---/{exit} {sub(/^# ?/,""); print}' "$0"
+        exit 0 ;;
     "") ;;
-    *) echo "pacman-is-active: unknown option: $1" >&2; exit 2 ;;
+    *) msg unknown_option "$1" >&2; exit 2 ;;
 esac
 lock_file="/var/lib/pacman/db.lck"
 pids="$(pgrep -x pacman 2>/dev/null || true)"
 if [[ -n "$pids" ]]; then
-    [[ "$quiet" == 1 ]] || echo "pacman is running (PID: $pids)"
+    [[ "$quiet" == 1 ]] || msg running "$pids"
     exit 0
 fi
 if [[ -f "$lock_file" ]]; then
-    [[ "$quiet" == 1 ]] || echo "stale lock: $lock_file exists but pacman is not running" >&2
+    [[ "$quiet" == 1 ]] || msg stale_lock "$lock_file" >&2
     exit 2
 fi
-[[ "$quiet" == 1 ]] || echo 'pacman is not active'
+[[ "$quiet" == 1 ]] || msg not_active
 exit 1
