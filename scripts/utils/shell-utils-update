@@ -186,7 +186,7 @@ if [[ ! -f "$CONFIG_FILE" ]]; then
         printf '# shell_utils update configuration.\n'
         printf '# SHELL_UTILS_AUTO_UPDATE: 0 = disabled, 1 or more = enabled.\n'
         printf 'SHELL_UTILS_AUTO_UPDATE=1\n'
-        printf '# Seconds between automatic checks (0 = check every time).\n'
+        printf '# Seconds between automatic checks (default 21600 = 6h; 0 = check every time).\n'
         printf 'UPDATE_CHECK_INTERVAL=21600\n'
         printf '# SHELL_UTILS_AUTO_BACKUP: 0 = no backups at all (neither the\n'
         printf '# tracked-edits patch nor the untracked-files tarball) before\n'
@@ -350,12 +350,16 @@ fi
 # with spaces or leading dashes survive: untracked files plus ignored
 # files. Parsing 'git clean -n' output would break on spaces and on
 # localized messages, so ask ls-files instead.
-untracked_list="$(mktemp)" || { msg archive_failed >&2; exit 1; }
-trap 'rm -f "$untracked_list"' EXIT
-{
-    git -C "$SHELL_UTILS_HOME" ls-files --others --exclude-standard -z
-    git -C "$SHELL_UTILS_HOME" ls-files --others --ignored --exclude-standard -z
-} >| "$untracked_list"
+# With backups off, do not even build the list: no temp file, no trap,
+# and no chance of aborting over a backup the user asked not to make.
+if [[ "$auto_backup" == "1" ]]; then
+    untracked_list="$(mktemp)" || { msg archive_failed >&2; exit 1; }
+    trap 'rm -f "$untracked_list"' EXIT
+    {
+        git -C "$SHELL_UTILS_HOME" ls-files --others --exclude-standard -z
+        git -C "$SHELL_UTILS_HOME" ls-files --others --ignored --exclude-standard -z
+    } >| "$untracked_list"
+fi
 
 if [[ "$auto_backup" == "1" && -s "$untracked_list" ]]; then
     untracked_tar="$BACKUP_DIR/pre-update-untracked-$timestamp.tar.gz"
