@@ -153,26 +153,76 @@ cmd_purge() {
     msg purged
 }
 
-case "${1:-create}" in
+case "${1:-}" in
     create|--create) cmd_create ;;
     list|--list|-l) cmd_list ;;
     restore|--restore) shift; cmd_restore "${1:-}" ;;
     delete|--delete|rm) shift; cmd_delete "${1:-}" ;;
     purge|--purge) cmd_purge ;;
     --help|-h)
-        cat <<'EOF'
-shell-utils-bkp — backup manager for the shell_utils core.
-Backups live in ~/.cache/shell-utils-bkp/ (timestamped tar.gz,
-core without .git), like godot-backup-manager does for projects.
+        # Colored help in his pattern, in the system language.
+        declare -A shell_color_palette=()
+        [[ -f "$SHELL_UTILS_HOME/variables/shell_colors.sh" ]] && source "$SHELL_UTILS_HOME/variables/shell_colors.sh" 2>/dev/null
+        C="${shell_color_palette[bblack_on_cyan]:-}" W="${shell_color_palette[bblack_on_white]:-}" R="${shell_color_palette[color_off]:-}"
+        case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+        pt*) cat <<EOF | { echo -e "$(cat)"; }
+${C}=== shell-utils-bkp — Gerenciador de Backups ===${R}
 
-Usage:
-  shell-utils-bkp [create]        create a backup (default)
-  shell-utils-bkp list            list backups with sizes
-  shell-utils-bkp restore [n|file] restore (interactive if omitted);
-                                   current core is moved aside first
-  shell-utils-bkp delete [n|file]  delete one backup
-  shell-utils-bkp purge           delete all backups (confirmed)
+${W}Uso:${R}
+  shell-utils-bkp <comando> [opção]
+
+${C}Comandos disponíveis:${R}
+
+${W}create ............ - Criar backup com timestamp em ~/.cache/shell-utils-bkp/${R}
+${W}list .............. - Listar backups com tamanhos${R}
+${W}restore [n|arquivo] - Restaurar (interativo se omitido)${R}
+${W}delete [n|arquivo]  - Deletar um backup${R}
+${W}purge ............. - Deletar todos os backups (com confirmação)${R}
+
+${C}Restauração:${R}
+  O core atual é movido para ~/.shell_utils_backup_<timestamp>
+  antes de extrair; nada se perde.
 EOF
+            ;;
+        es*) cat <<EOF | { echo -e "$(cat)"; }
+${C}=== shell-utils-bkp — Gestor de Copias ===${R}
+
+${W}Uso:${R}
+  shell-utils-bkp <comando> [opción]
+
+${C}Comandos disponibles:${R}
+
+${W}create ............ - Crear copia con timestamp en ~/.cache/shell-utils-bkp/${R}
+${W}list .............. - Listar copias con tamaños${R}
+${W}restore [n|archivo] - Restaurar (interactivo si se omite)${R}
+${W}delete [n|archivo]  - Eliminar una copia${R}
+${W}purge ............. - Eliminar todas las copias (con confirmación)${R}
+
+${C}Restauración:${R}
+  El core actual se mueve a ~/.shell_utils_backup_<timestamp>
+  antes de extraer; nada se pierde.
+EOF
+            ;;
+        *) cat <<EOF | { echo -e "$(cat)"; }
+${C}=== shell-utils-bkp — Backup Manager ===${R}
+
+${W}Usage:${R}
+  shell-utils-bkp <command> [option]
+
+${C}Available commands:${R}
+
+${W}create ............ - Create timestamped backup in ~/.cache/shell-utils-bkp/${R}
+${W}list .............. - List backups with sizes${R}
+${W}restore [n|file] .. - Restore (interactive if omitted)${R}
+${W}delete [n|file] ... - Delete one backup${R}
+${W}purge ............. - Delete all backups (confirmed)${R}
+
+${C}Restore:${R}
+  Current core is moved to ~/.shell_utils_backup_<timestamp>
+  before extracting; nothing is lost.
+EOF
+            ;;
+        esac
         ;;
-    *) msg invalid >&2; exit 2 ;;
+    *) msg invalid >&2; "$0" --help >&2; exit 2 ;;
 esac

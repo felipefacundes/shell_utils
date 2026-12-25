@@ -300,6 +300,80 @@ interactive() {
     esac
 }
 
+show_help() {
+    declare -A shell_color_palette=()
+    [[ -f "${SHELL_UTILS_HOME:-$HOME/.shell_utils}/variables/shell_colors.sh" ]] && source "${SHELL_UTILS_HOME:-$HOME/.shell_utils}/variables/shell_colors.sh" 2>/dev/null
+    local C="${shell_color_palette[bblack_on_cyan]:-}" W="${shell_color_palette[bblack_on_white]:-}" R="${shell_color_palette[color_off]:-}"
+    case "$LANG_CODE" in
+    pt) cat <<EOF | { echo -e "$(cat)"; }
+${C}=== shell-utils-configs — Configurações do Framework ===${R}
+
+${W}Uso:${R}
+  shell-utils-configs <comando> [opções]   (ou: shell-utils config ...)
+
+${C}Comandos disponíveis:${R}
+
+${W}(sem comando) ....... - TUI interativa com gum${R}
+${W}list [--json] ....... - Configurações conhecidas e estado${R}
+${W}show <nome> ......... - Mostrar um arquivo de config${R}
+${W}path <nome> ......... - Mostrar o caminho${R}
+${W}get <nome> <chave> .. - Mostrar um valor${R}
+${W}set <nome> <chave> <valor> - Definir um valor (com backup)${R}
+${W}edit <nome> ......... - Abrir no \$EDITOR (backup antes)${R}
+${W}init <nome> ......... - Criar com padrões se não existir${R}
+
+${C}Nomes:${R} ascii, ble, bash-modes, history-security, beep,
+  notifications, notifications-fish, update, smartcd,
+  smartfile, bashrc, zshrc, fish
+EOF
+        ;;
+    es) cat <<EOF | { echo -e "$(cat)"; }
+${C}=== shell-utils-configs — Configuraciones del Framework ===${R}
+
+${W}Uso:${R}
+  shell-utils-configs <comando> [opciones]   (o: shell-utils config ...)
+
+${C}Comandos disponibles:${R}
+
+${W}(sin comando) ....... - TUI interactiva con gum${R}
+${W}list [--json] ....... - Configuraciones conocidas y estado${R}
+${W}show <nombre> ....... - Mostrar un archivo de config${R}
+${W}path <nombre> ....... - Mostrar la ruta${R}
+${W}get <nombre> <clave>  - Mostrar un valor${R}
+${W}set <nombre> <clave> <valor> - Definir un valor (con copia)${R}
+${W}edit <nombre> ....... - Abrir en \$EDITOR (copia antes)${R}
+${W}init <nombre> ....... - Crear con valores por defecto${R}
+
+${C}Nombres:${R} ascii, ble, bash-modes, history-security, beep,
+  notifications, notifications-fish, update, smartcd,
+  smartfile, bashrc, zshrc, fish
+EOF
+        ;;
+    *) cat <<EOF | { echo -e "$(cat)"; }
+${C}=== shell-utils-configs — Framework Configurations ===${R}
+
+${W}Usage:${R}
+  shell-utils-configs <command> [options]   (or: shell-utils config ...)
+
+${C}Available commands:${R}
+
+${W}(no command) ........ - Interactive gum TUI${R}
+${W}list [--json] ....... - Known config files and state${R}
+${W}show <name> ......... - Print a config file${R}
+${W}path <name> ......... - Print its path${R}
+${W}get <name> <key> .... - Print one value${R}
+${W}set <name> <key> <value> - Set a value (backup first)${R}
+${W}edit <name> ......... - Open in \$EDITOR (backup first)${R}
+${W}init <name> ......... - Create with defaults if missing${R}
+
+${C}Names:${R} ascii, ble, bash-modes, history-security, beep,
+  notifications, notifications-fish, update, smartcd,
+  smartfile, bashrc, zshrc, fish
+EOF
+        ;;
+    esac
+}
+
 main() {
     local command="${1:-}"
     case "$command" in
@@ -311,8 +385,7 @@ main() {
         set) cmd_set "${2:?name}" "${3:?key}" "${4:?value}" ;;
         edit) cmd_edit "${2:?name}" ;;
         init) cmd_init "${2:?name}" ;;
-        -h|--help|help)
-            awk 'NR==1{next} /^# --- end of help ---/{exit} {sub(/^# ?/,""); print}' "$0" ;;
+        -h|--help|help) show_help ;;
         *) msg unknown_command "$command" >&2; exit 2 ;;
     esac
 }

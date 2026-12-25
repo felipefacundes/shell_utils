@@ -51,7 +51,50 @@ script_dir="$SHELL_UTILS_HOME/scripts/utils"
 mapfile -t scripts < <(find "$script_dir" -maxdepth 1 -type f -name '*-config' | LC_ALL=C sort)
 [[ ${#scripts[@]} -gt 0 ]] || { msg none >&2; exit 1; }
 
+
+show_help() {
+    declare -A shell_color_palette=()
+    [[ -f "$SHELL_UTILS_HOME/variables/shell_colors.sh" ]] && source "$SHELL_UTILS_HOME/variables/shell_colors.sh" 2>/dev/null
+    local C="${shell_color_palette[bblack_on_cyan]:-}" W="${shell_color_palette[bblack_on_white]:-}" R="${shell_color_palette[color_off]:-}"
+    case "$LANG_CODE" in
+    pt) cat <<EOF | { echo -e "$(cat)"; }
+${C}=== dotfiles — Configurações de Aplicativos ===${R}
+
+${W}Uso:${R}
+  dotfiles              seletor interativo com fzf
+  dotfiles <app> [args] chama <app>-config direto (sway, waybar...)
+
+${C}Aplicativos:${R} qualquer *-config em scripts/utils/,
+  chamado sem o sufixo -config.
+EOF
+        ;;
+    es) cat <<EOF | { echo -e "$(cat)"; }
+${C}=== dotfiles — Configuraciones de Aplicaciones ===${R}
+
+${W}Uso:${R}
+  dotfiles              selector interactivo con fzf
+  dotfiles <app> [args] llama <app>-config directo (sway, waybar...)
+
+${C}Aplicaciones:${R} cualquier *-config en scripts/utils/,
+  llamado sin el sufijo -config.
+EOF
+        ;;
+    *) cat <<EOF | { echo -e "$(cat)"; }
+${C}=== dotfiles — Application Configurations ===${R}
+
+${W}Usage:${R}
+  dotfiles              interactive fzf picker
+  dotfiles <app> [args] run <app>-config directly (sway, waybar...)
+
+${C}Apps:${R} any *-config in scripts/utils/, called without
+  the -config suffix.
+EOF
+        ;;
+    esac
+}
+
 app="${1:-}"
+[[ "$app" == "-h" || "$app" == "--help" || "$app" == "help" ]] && { show_help; exit 0; }
 if [[ -n "$app" ]]; then
     shift
     target="$script_dir/${app}-config"
