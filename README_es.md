@@ -72,7 +72,9 @@ El instalador es conservador:
 - `--dry-run` muestra exactamente qué cambiaría; `--uninstall` quita
   el bloque/symlink y conserva tus archivos; `--from-here` instala
   desde el checkout actual; `--with-oh-my` instala además
-  oh-my-zsh/oh-my-bash (descarga de terceros, solo opt-in);
+  oh-my-bash, oh-my-zsh (con los plugins autosuggestions, syntax-
+  highlighting, notify y auto-notify y el tema spaceship) y
+  Oh My Fish (descarga de terceros, solo opt-in);
   `--launch` abre un shell nuevo al final.
 - Termina ejecutando `shell-utils doctor` para que veas la salud de
   la instalación al instante.

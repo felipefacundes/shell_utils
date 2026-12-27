@@ -69,7 +69,9 @@ The installer is conservative:
 - `--dry-run` shows exactly what would change; `--uninstall` removes
   the block/symlink and keeps your files; `--from-here` installs from
   the current checkout; `--with-oh-my` additionally installs
-  oh-my-zsh/oh-my-bash (third-party download, opt-in only);
+  oh-my-bash, oh-my-zsh (with the autosuggestions, syntax-
+  highlighting, notify and auto-notify plugins and the spaceship
+  theme) and Oh My Fish (third-party download, opt-in only);
   `--launch` opens a new shell at the end.
 - It finishes by running `shell-utils doctor` so you see the health
   of the installation immediately.
