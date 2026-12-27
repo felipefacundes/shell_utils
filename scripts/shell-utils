@@ -767,6 +767,19 @@ def cmd_config(args, root: Path) -> int:
     return EXIT_PROBLEM  # unreachable
 
 
+def cmd_install(args, root: Path) -> int:
+    """Delegate installation to install.sh, arguments untouched.
+
+    shell-utils install --shell all --with-oh-my
+    """
+    installer = root / "install.sh"
+    if not installer.is_file():
+        print(f"shell-utils: installer not found: {installer}", file=sys.stderr)
+        return EXIT_PROBLEM
+    os.execv("/usr/bin/env", ["env", "bash", str(installer), *args.args])
+    return EXIT_PROBLEM  # unreachable
+
+
 def cmd_test(args, root: Path) -> int:
     runner = root / "tests" / "run.sh"
     if not runner.exists():
@@ -787,10 +800,11 @@ def main(argv: list[str] | None = None) -> int:
             root_arg = argv[i + 1]; i += 2
         else:
             rest.append(argv[i]); i += 1
-    if rest[:1] == ["config"]:
+    if rest[:1] in (["config"], ["install"]):
         class _Args: pass
         a = _Args(); a.args = rest[1:]
-        return cmd_config(a, find_root(root_arg))
+        handler = cmd_config if rest[0] == "config" else cmd_install
+        return handler(a, find_root(root_arg))
     parser = argparse.ArgumentParser(
         prog="shell-utils",
         description="shell_utils framework CLI — discover, inspect, run "
@@ -869,6 +883,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("args", nargs=argparse.REMAINDER,
                    help="passed through: list|show|get|set|edit|init [name] ...")
     p.set_defaults(func=cmd_config)
+
+    p = sub.add_parser("install", add_help=False,
+                       help="install/reinstall the framework (delegates to install.sh)")
+    p.add_argument("args", nargs=argparse.REMAINDER,
+                   help="passed through: --shell all --with-oh-my ...")
+    p.set_defaults(func=cmd_install)
 
     p = sub.add_parser("test", help="run the framework test suite")
     p.set_defaults(func=cmd_test)

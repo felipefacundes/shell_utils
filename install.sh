@@ -22,6 +22,7 @@
 # License: GPLv3 · Credits: Felipe Facundes
 set -euo pipefail
 
+SCRIPT_NAME="${0##*/}"
 SHELL_UTILS_HOME="${SHELL_UTILS_HOME:-$HOME/.shell_utils}"
 REPO_URL="https://github.com/felipefacundes/shell_utils"
 MARKER_BEGIN='# >>> shell_utils >>>'
@@ -36,11 +37,112 @@ with_oh_my=0
 launch=0
 uninstall=0
 
+# Own colors — the installer runs before the framework exists, so it
+# cannot source the palette. Bold red/green/yellow/cyan, nothing else.
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    C_RED=$'\033[1;31m' C_GREEN=$'\033[1;32m' C_YELLOW=$'\033[1;33m'
+    C_CYAN=$'\033[1;36m' C_OFF=$'\033[0m'
+else
+    C_RED='' C_GREEN='' C_YELLOW='' C_CYAN='' C_OFF=''
+fi
+
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.title]="shell_utils installer"
+    [pt.title]="instalador do shell_utils"
+    [es.title]="instalador de shell_utils"
+    [en.what]="What it does:"
+    [pt.what]="O que ele faz:"
+    [es.what]="Lo que hace:"
+    [en.step1]="  1. Clones the framework into ~/.shell_utils (or uses this checkout)"
+    [pt.step1]="  1. Clona o framework em ~/.shell_utils (ou usa este checkout)"
+    [es.step1]="  1. Clona el framework en ~/.shell_utils (o usa este checkout)"
+    [en.step2]="  2. Installs the project's bashrc/zshrc (backup of yours first)"
+    [pt.step2]="  2. Instala o bashrc/zshrc do projeto (backup do seu antes)"
+    [es.step2]="  2. Instala el bashrc/zshrc del proyecto (copia del tuyo antes)"
+    [en.step3]="  3. Fish gets a symlink in ~/.config/fish/conf.d/"
+    [pt.step3]="  3. Fish recebe um symlink em ~/.config/fish/conf.d/"
+    [es.step3]="  3. Fish recibe un symlink en ~/.config/fish/conf.d/"
+    [en.step4]="  4. Verifies the result with shell-utils doctor"
+    [pt.step4]="  4. Verifica o resultado com shell-utils doctor"
+    [es.step4]="  4. Verifica el resultado con shell-utils doctor"
+    [en.usage]="Usage:"
+    [pt.usage]="Uso:"
+    [es.usage]="Uso:"
+    [en.options]="Options:"
+    [pt.options]="Opções:"
+    [es.options]="Opciones:"
+    [en.opt_shell]="choose the shell (default: current shell)"
+    [pt.opt_shell]="escolhe o shell (padrão: shell atual)"
+    [es.opt_shell]="elige el shell (por defecto: shell actual)"
+    [en.opt_ohmy]="also install oh-my-bash / oh-my-zsh+plugins / Oh My Fish"
+    [pt.opt_ohmy]="instala também oh-my-bash / oh-my-zsh+plugins / Oh My Fish"
+    [es.opt_ohmy]="instala también oh-my-bash / oh-my-zsh+plugins / Oh My Fish"
+    [en.opt_dry]="show what would change, change nothing"
+    [pt.opt_dry]="mostra o que mudaria, sem mudar nada"
+    [es.opt_dry]="muestra lo que cambiaría, sin cambiar nada"
+    [en.opt_yes]="assume yes to any confirmation"
+    [pt.opt_yes]="assume sim em qualquer confirmação"
+    [es.opt_yes]="asume sí en cualquier confirmación"
+    [en.opt_here]="install from this checkout instead of cloning"
+    [pt.opt_here]="instala deste checkout em vez de clonar"
+    [es.opt_here]="instala desde este checkout en vez de clonar"
+    [en.opt_launch]="open a new shell at the end"
+    [pt.opt_launch]="abre um shell novo no final"
+    [es.opt_launch]="abre un shell nuevo al final"
+    [en.opt_uninstall]="remove the integration, keep framework files"
+    [pt.opt_uninstall]="remove a integração, mantém os arquivos"
+    [es.opt_uninstall]="quita la integración, mantiene los archivos"
+    [en.opt_help]="show this help"
+    [pt.opt_help]="mostra esta ajuda"
+    [es.opt_help]="muestra esta ayuda"
+    [en.examples]="Examples:"
+    [pt.examples]="Exemplos:"
+    [es.examples]="Ejemplos:"
+    [en.exit]="Exit codes: 0 ok · 1 failed · 2 usage error"
+    [pt.exit]="Códigos de saída: 0 ok · 1 falha · 2 erro de uso"
+    [es.exit]="Códigos de salida: 0 ok · 1 fallo · 2 error de uso"
+)
+msg() { local k="$1"; shift; printf "${MESSAGES[$LANG_CODE.$k]:-${MESSAGES[en.$k]}}" "$@"; }
+
 usage() {
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    cat <<EOF | { echo -e "$(cat)"; }
+${C_CYAN}=== $(msg title) ===${C_OFF}
+
+${C_GREEN}$(msg what)${C_OFF}
+$(msg step1)
+$(msg step2)
+$(msg step3)
+$(msg step4)
+
+${C_GREEN}$(msg usage)${C_OFF}
+  $SCRIPT_NAME [options]
+
+${C_GREEN}$(msg options)${C_OFF}
+  ${C_YELLOW}--shell bash|zsh|fish|all${C_OFF}  $(msg opt_shell)
+  ${C_YELLOW}--with-oh-my${C_OFF}               $(msg opt_ohmy)
+  ${C_YELLOW}--dry-run${C_OFF}                  $(msg opt_dry)
+  ${C_YELLOW}--yes, -y${C_OFF}                  $(msg opt_yes)
+  ${C_YELLOW}--from-here${C_OFF}                $(msg opt_here)
+  ${C_YELLOW}--launch${C_OFF}                   $(msg opt_launch)
+  ${C_YELLOW}--uninstall${C_OFF}                $(msg opt_uninstall)
+  ${C_YELLOW}-h, --help${C_OFF}                 $(msg opt_help)
+
+${C_GREEN}$(msg examples)${C_OFF}
+  ${C_CYAN}$SCRIPT_NAME${C_OFF}
+  ${C_CYAN}$SCRIPT_NAME --shell all --with-oh-my${C_OFF}
+  ${C_CYAN}$SCRIPT_NAME --dry-run${C_OFF}
+
+${C_RED}$(msg exit)${C_OFF}
+EOF
 }
 
-die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
+die() { printf '%s: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 run() {
     if [[ "$dry_run" == 1 ]]; then
@@ -61,7 +163,7 @@ while [[ $# -gt 0 ]]; do
         --launch) launch=1; shift ;;
         --uninstall) uninstall=1; shift ;;
         -h|--help) usage; exit 0 ;;
-        *) printf 'install.sh: unknown option: %s\n' "$1" >&2; exit 2 ;;
+        *) printf '%s: unknown option: %s\n' "$SCRIPT_NAME" "$1" >&2; exit 2 ;;
     esac
 done
 
@@ -258,7 +360,7 @@ main() {
     shell_name="$(detect_shell)"
     case "$shell_name" in
         bash|zsh|fish|all) ;;
-        *) printf 'install.sh: invalid --shell: %s\n' "$shell_name" >&2; exit 2 ;;
+        *) printf '%s: invalid --shell: %s\n' "$SCRIPT_NAME" "$shell_name" >&2; exit 2 ;;
     esac
 
     if [[ "$uninstall" == 1 ]]; then

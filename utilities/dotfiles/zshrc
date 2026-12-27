@@ -1,4 +1,12 @@
 #!/bin/zsh
+# License: GPLv3
+# Credits: Felipe Facundes
+#
+# shell_utils zshrc — installed by install.sh (your previous
+# ~/.zshrc is backed up first). Sections:
+#   1. shell_utils loader   4. Oh My Zsh theme
+#   2. Completion           5. Key bindings / fzf
+#   3. History options      6. Completions (local + framework)
 
 # Debug the issue:
 # exec 2>| /tmp/zsh_error.log
@@ -16,6 +24,7 @@
 #. ~/.shell_utils/grml/keephack.sh
 #################################
 # https://zsh.sourceforge.io/Intro/intro_16.html
+# ── 2. Completion ─────────────────────────────────────
 autoload -Uz compinit
 compinit
 zstyle ':completion:*' file-sort modification reverse
@@ -34,6 +43,7 @@ setopt extendedglob
 setopt prompt_subst
 
 #setopt XTRACE # Debug
+# ── 3. History / shell options ────────────────────────
 setopt AUTO_CD # No cd needed to change directories
 setopt BANG_HIST # Treat the ‘!’ character specially during expansion.
 setopt EXTENDED_HISTORY
@@ -55,6 +65,7 @@ setopt SHARE_HISTORY # Share history between all sessions.
 #NOCLOBBER prevents you from accidentally overwriting an existing file.
 setopt noclobber
 
+# ── 4. Oh My Zsh theme ────────────────────────────────
 # Oh My ZSH Config
 ZSH_THEME="dstufft" # set by `omz`
 OM_ZSHC=~/.shell_utils/frameworks/oh-my-zsh-config.zsh && [[ -f "$OM_ZSHC" ]] && . "$OM_ZSHC"
@@ -67,6 +78,7 @@ bindkey '^[h' __history_fzf_widget
 
 ############################################################################
 
+# ── 5. Key bindings / fzf ─────────────────────────────
 fzf_zsh() {
     file=~/.fzf.zsh
     if ! test -f "$file" && command -v fzf &>/dev/null; then
@@ -86,6 +98,7 @@ fzf_zsh
 # !! Contents within this block are managed by 'conda init' !!
 # conda_setup # Uncomment this line
 
+# ── 6. Completions (local + framework) ────────────────
 if [ -d ~/.local/share/zsh/site-functions/ ]; then
     for completion in ~/.local/share/zsh/site-functions/*.zsh; do
         [ -f "$completion" ] && source "$completion"
