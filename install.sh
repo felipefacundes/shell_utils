@@ -123,6 +123,21 @@ $MARKER_END"
     say "installed marked block in $rc"
 }
 
+# Install the project's own rc file (utilities/dotfiles/bashrc|zshrc),
+# backing up the user's current one first — the original behavior.
+# The project rc already loads shell_utils.sh, so no marker block.
+install_project_rc() {
+    local rc="$1" src="$2"
+    if [[ "$dry_run" == 1 ]]; then
+        say "dry-run: would install project rc $src -> $rc (backup first)"
+        return 0
+    fi
+    [[ -f "$src" ]] || die "project rc not found: $src"
+    backup_file "$rc"
+    run cp -f "$src" "$rc"
+    say "installed project rc: $rc"
+}
+
 remove_rc_block() {
     local rc="$1"
     [[ -f "$rc" ]] || return 0
@@ -269,8 +284,8 @@ main() {
     for one in "${shells[@]}"; do
         [[ "$with_oh_my" == 1 ]] && install_oh_my "$one"
         case "$one" in
-            bash) install_rc_block "$HOME/.bashrc" ;;
-            zsh) install_rc_block "$HOME/.zshrc" ;;
+            bash) install_project_rc "$HOME/.bashrc" "$SHELL_UTILS_HOME/utilities/dotfiles/bashrc" ;;
+            zsh) install_project_rc "$HOME/.zshrc" "$SHELL_UTILS_HOME/utilities/dotfiles/zshrc" ;;
             fish) install_fish ;;
         esac
     done
