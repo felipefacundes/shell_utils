@@ -2,6 +2,8 @@
 # Path to your oh-my-bash installation.
 export OSH="${HOME}"/.oh-my-bash
 
+[[ ! -d "$OSH" ]] && return
+
 # Set name of the theme to load. Optionally, if you set this to "random"
 # it'll load a random theme each time that oh-my-bash is loaded.
 OSH_THEME="${OMB_THEME:-agnoster}"
@@ -117,6 +119,4 @@ fi
 if [[ -f "$OSH/oh-my-bash.sh" ]]; then
     # shellcheck source=/dev/null
     source "$OSH/oh-my-bash.sh"
-else
-    printf 'shell_utils: oh-my-bash not found at %s (skipping)\n' "$OSH" >&2
 fi

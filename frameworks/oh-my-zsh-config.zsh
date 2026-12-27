@@ -2,6 +2,8 @@
 # Path to your oh-my-zsh installation.
 export ZSH="${HOME}"/.oh-my-zsh
 
+[[ ! -d "$ZSH" ]] && return
+
 # EXPORTS... in .shell_utils environment
 
 ##### STARTUP
@@ -155,8 +157,6 @@ plugins=(git history archlinux zsh-autosuggestions zsh-syntax-highlighting)
 
 if [[ -f "$ZSH/oh-my-zsh.sh" ]]; then
   source "$ZSH/oh-my-zsh.sh"
-else
-  print -u2 "shell_utils: oh-my-zsh not found at $ZSH (skipping)"
 fi
 ## Plugins section: Enable fish style features
 # Use syntax highlighting
