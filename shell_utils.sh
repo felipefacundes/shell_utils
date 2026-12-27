@@ -109,12 +109,15 @@ _shell_utils_load_dir() {
     done < <(command find "$dir" -type f -name '*.sh' 2>/dev/null | LC_ALL=C command sort)
 }
 
-_shell_utils_categories="priority variables functions aliases"
+# Array, not a string: zsh does not word-split unquoted expansions,
+# so "priority variables functions aliases" was ONE bogus category
+# there and no .sh file ever loaded in zsh.
+_shell_utils_categories=(priority variables functions aliases)
 if [[ "${SHELL_UTILS_PROFILE:-full}" == "minimal" ]]; then
-    _shell_utils_categories="priority variables"
+    _shell_utils_categories=(priority variables)
 fi
 
-for _shell_utils_category in $_shell_utils_categories; do
+for _shell_utils_category in "${_shell_utils_categories[@]}"; do
     _shell_utils_load_dir "$SHELL_UTILS_HOME/$_shell_utils_category"
     _shell_utils_load_dir "$_shell_utils_user_home/$_shell_utils_category"
 done
