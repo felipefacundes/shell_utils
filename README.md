@@ -54,26 +54,45 @@ framework tooling.
 
 ## 🚀 Installation
 
+**Recommended — with the external frameworks integrated**
+(oh-my-bash, oh-my-zsh + plugins, Oh My Fish):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/felipefacundes/shell_utils/refs/heads/main/install.sh | bash -s -- --shell all --with-oh-my
+```
+
+**Without the external frameworks:**
+
+```sh
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/felipefacundes/shell_utils/refs/heads/main/install.sh)"
+```
+
+**Manual:** clone and install from the checkout:
+
 ```sh
 git clone https://github.com/felipefacundes/shell_utils ~/.shell_utils
 cd ~/.shell_utils
 ./install.sh --shell all        # or bash | zsh | fish
 ```
 
-The installer is conservative:
+At any time after installing, the same installer is one command away:
 
-- It inserts a **marked block** into your rc file
-  (`# >>> shell_utils >>>` … `# <<< shell_utils <<<`) — it never
-  replaces `.bashrc`/`.zshrc` wholesale, and it backs the rc up first.
+```sh
+shell-utils install --shell all --with-oh-my
+```
+
+The installer:
+
+- Installs the project's own `bashrc`/`zshrc` (completions and
+  framework integration live there), backing up your current rc first.
 - Fish gets a symlink in `~/.config/fish/conf.d/`.
+- `--with-oh-my` additionally installs oh-my-bash, oh-my-zsh (with the
+  autosuggestions, syntax-highlighting, notify and auto-notify plugins
+  and the spaceship theme) and Oh My Fish.
 - `--dry-run` shows exactly what would change; `--uninstall` removes
-  the block/symlink and keeps your files; `--from-here` installs from
-  the current checkout; `--with-oh-my` additionally installs
-  oh-my-bash, oh-my-zsh (with the autosuggestions, syntax-
-  highlighting, notify and auto-notify plugins and the spaceship
-  theme) and Oh My Fish (third-party download, opt-in only);
-  `--launch` opens a new shell at the end.
-- It finishes by running `shell-utils doctor` so you see the health
+  the integration and keeps your files; `--from-here` installs from
+  the current checkout; `--launch` opens a new shell at the end.
+- Finishes by running `shell-utils doctor` so you see the health
   of the installation immediately.
 
 Manual alternative — add one line to your rc:
@@ -84,8 +103,6 @@ source ~/.shell_utils/shell_utils.sh
 # fish: symlink or source
 source ~/.shell_utils/shell_utils.fish
 ```
-
-Set `SHELL_UTILS_HOME` if you keep the framework somewhere else.
 
 ## 🧭 The `shell-utils` CLI
 

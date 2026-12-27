@@ -57,29 +57,48 @@ reescriben las herramientas del framework.
 
 ## 🚀 Instalación
 
+**Recomendado — ya integrando los frameworks externos**
+(oh-my-bash, oh-my-zsh + plugins, Oh My Fish):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/felipefacundes/shell_utils/refs/heads/main/install.sh | bash -s -- --shell all --with-oh-my
+```
+
+**Sin integración con los frameworks externos:**
+
+```sh
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/felipefacundes/shell_utils/refs/heads/main/install.sh)"
+```
+
+**Manual:** clona e instala desde el checkout:
+
 ```sh
 git clone https://github.com/felipefacundes/shell_utils ~/.shell_utils
 cd ~/.shell_utils
 ./install.sh --shell all        # o bash | zsh | fish
 ```
 
-El instalador es conservador:
+En cualquier momento después de instalar, el mismo instalador está a un comando:
 
-- Inserta un **bloque marcador** en tu rc
-  (`# >>> shell_utils >>>` … `# <<< shell_utils <<<`) — nunca
-  reemplaza `.bashrc`/`.zshrc` entero, y hace backup antes.
+```sh
+shell-utils install --shell all --with-oh-my
+```
+
+El instalador:
+
+- Instala el `bashrc`/`zshrc` del proyecto (ahí viven las completions
+  y la integración con los frameworks), con copia de tu rc actual antes.
 - Fish recibe un symlink en `~/.config/fish/conf.d/`.
-- `--dry-run` muestra exactamente qué cambiaría; `--uninstall` quita
-  el bloque/symlink y conserva tus archivos; `--from-here` instala
-  desde el checkout actual; `--with-oh-my` instala además
-  oh-my-bash, oh-my-zsh (con los plugins autosuggestions, syntax-
-  highlighting, notify y auto-notify y el tema spaceship) y
-  Oh My Fish (descarga de terceros, solo opt-in);
-  `--launch` abre un shell nuevo al final.
-- Termina ejecutando `shell-utils doctor` para que veas la salud de
-  la instalación al instante.
+- `--with-oh-my` instala también oh-my-bash, oh-my-zsh (con los plugins
+  autosuggestions, syntax-highlighting, notify y auto-notify y el tema
+  spaceship) y Oh My Fish.
+- `--dry-run` muestra exactamente lo que cambiaría; `--uninstall` quita
+  la integración y mantiene tus archivos; `--from-here` instala desde
+  el checkout actual; `--launch` abre un shell nuevo al final.
+- Termina ejecutando `shell-utils doctor` para que veas la salud de la
+  instalación al momento.
 
-Alternativa manual — una línea en el rc:
+Alternativa manual — agrega una línea a tu rc:
 
 ```sh
 # bash / zsh
@@ -87,8 +106,6 @@ source ~/.shell_utils/shell_utils.sh
 # fish: symlink o source
 source ~/.shell_utils/shell_utils.fish
 ```
-
-Define `SHELL_UTILS_HOME` si guardas el framework en otro lugar.
 
 ## 🧭 El CLI `shell-utils`
 
