@@ -182,7 +182,8 @@ ensure_framework() {
         die "$SHELL_UTILS_HOME exists but is not a git checkout; move it aside or set SHELL_UTILS_HOME"
     fi
     command -v git >/dev/null || die "git is required to clone shell_utils"
-    confirm "Clone $REPO_URL into $SHELL_UTILS_HOME?" || die "aborted"
+    # No confirmation to clone the project itself: running the
+    # installer is the consent, as every other framework does.
     run git clone "$REPO_URL" "$SHELL_UTILS_HOME"
 }
 
@@ -200,16 +201,38 @@ enable_permissions() {
 install_oh_my() {
     # Explicit opt-in only: this downloads and runs third-party code.
     local shell_name="$1"
-    say "WARNING: --with-oh-my downloads and executes the oh-my-$shell_name installer from GitHub master."
-    confirm "Continue?" || die "aborted"
+    # The flag itself is the consent; no second confirmation.
     case "$shell_name" in
         zsh)
             [[ -d "$HOME/.oh-my-zsh" ]] || \
                 sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended
+            # Plugins and theme the original installer always cloned.
+            local custom="${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}"
+            [[ -d "$custom/plugins/zsh-autosuggestions" ]] || \
+                run git clone https://github.com/zsh-users/zsh-autosuggestions "$custom/plugins/zsh-autosuggestions"
+            [[ -d "$custom/plugins/zsh-syntax-highlighting" ]] || \
+                run git clone https://github.com/zsh-users/zsh-syntax-highlighting.git "$custom/plugins/zsh-syntax-highlighting"
+            [[ -d "$custom/plugins/notify" ]] || \
+                run git clone https://github.com/marzocchi/zsh-notify.git "$custom/plugins/notify"
+            [[ -d "$custom/plugins/auto-notify" ]] || \
+                run git clone https://github.com/MichaelAquilina/zsh-auto-notify.git "$custom/plugins/auto-notify"
+            if [[ ! -d "$custom/themes/spaceship-prompt" ]]; then
+                run git clone https://github.com/spaceship-prompt/spaceship-prompt.git "$custom/themes/spaceship-prompt" --depth=1
+                ln -sf "$custom/themes/spaceship-prompt/spaceship.zsh-theme" "$custom/themes/spaceship.zsh-theme"
+            fi
             ;;
         bash)
             [[ -d "$HOME/.oh-my-bash" ]] || \
                 bash -c "$(curl -fsSL https://raw.githubusercontent.com/ohmybash/oh-my-bash/master/tools/install.sh)" --unattended
+            ;;
+        fish)
+            # Oh My Fish, as the theme scripts install when missing.
+            if [[ ! -d "$HOME/.local/share/omf" ]]; then
+                local omf_installer; omf_installer="$(mktemp)"
+                curl -fsSL https://raw.githubusercontent.com/oh-my-fish/oh-my-fish/master/bin/install -o "$omf_installer" \
+                    && fish "$omf_installer" --noninteractive
+                rm -f "$omf_installer"
+            fi
             ;;
         *) say "oh-my is not applicable to $shell_name" ;;
     esac
