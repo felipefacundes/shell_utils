@@ -1,0 +1,1105 @@
+#!/usr/bin/env bash
+# License: GPLv3
+# Credits: Felipe Facundes
+#
+# orbe — orbital file manager for the terminal.
+# Your files orbit around you: bookmarks are orbits you jump between,
+# the preview is always in view, and archives open like folders.
+#
+# Pure bash TUI. Optional helpers when present: gum, bat, viu, catimg,
+# chafa, ImageMagick (sixel), pv/rsync, trash-cli, zip/unzip, 7z, unrar.
+# Nothing is required beyond bash and coreutils.
+set -uo pipefail
+
+SCRIPT_NAME="${0##*/}"
+VERSION="1.00"
+
+# ── own colors (bold red/green/yellow/cyan + neutrals) ──────────────
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    C_RED=$'\033[1;31m' C_GREEN=$'\033[1;32m' C_YELLOW=$'\033[1;33m'
+    C_CYAN=$'\033[1;36m' C_MAGENTA=$'\033[1;35m' C_DIM=$'\033[2m'
+    C_BOLD=$'\033[1m' C_REV=$'\033[7m' C_OFF=$'\033[0m'
+else
+    C_RED='' C_GREEN='' C_YELLOW='' C_CYAN='' C_MAGENTA='' C_DIM=''
+    C_BOLD='' C_REV='' C_OFF=''
+fi
+
+# ── i18n: every displayed message through MESSAGES ──────────────────
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
+    pt*) LANG_CODE="pt" ;;
+    es*) LANG_CODE="es" ;;
+    *)   LANG_CODE="en" ;;
+esac
+
+declare -A MESSAGES=(
+    [en.tagline]="orbital file manager — files in orbit, preview always in view"
+    [pt.tagline]="gerenciador de arquivos orbital — arquivos em órbita, prévia sempre à vista"
+    [es.tagline]="gestor de archivos orbital — archivos en órbita, vista previa siempre visible"
+    [en.usage]="Usage:"
+    [pt.usage]="Uso:"
+    [es.usage]="Uso:"
+    [en.options]="Options:"
+    [pt.options]="Opções:"
+    [es.options]="Opciones:"
+    [en.opt_help]="show this help"
+    [pt.opt_help]="mostra esta ajuda"
+    [es.opt_help]="muestra esta ayuda"
+    [en.opt_version]="show version"
+    [pt.opt_version]="mostra a versão"
+    [es.opt_version]="muestra la versión"
+    [en.opt_dir]="start in this folder (default: current folder)"
+    [pt.opt_dir]="começa nesta pasta (padrão: pasta atual)"
+    [es.opt_dir]="empieza en esta carpeta (por defecto: carpeta actual)"
+    [en.keys]="Keys:"
+    [pt.keys]="Teclas:"
+    [es.keys]="Teclas:"
+    [en.key_nav]="move · PgUp/PgDn · Home/End"
+    [pt.key_nav]="mover · PgUp/PgDn · Home/End"
+    [es.key_nav]="mover · PgUp/PgDn · Home/End"
+    [en.key_open]="open / enter folder or archive"
+    [pt.key_open]="abrir / entrar em pasta ou compactado"
+    [es.key_open]="abrir / entrar en carpeta o comprimido"
+    [en.key_back]="back"
+    [pt.key_back]="voltar"
+    [es.key_back]="volver"
+    [en.key_search]="incremental search"
+    [pt.key_search]="busca incremental"
+    [es.key_search]="búsqueda incremental"
+    [en.key_filter]="filter by text"
+    [pt.key_filter]="filtrar por texto"
+    [es.key_filter]="filtrar por texto"
+    [en.key_hidden]="toggle hidden files"
+    [pt.key_hidden]="mostrar/ocultar ocultos"
+    [es.key_hidden]="mostrar/ocultar ocultos"
+    [en.key_sort]="sort: name/size/date/extension, R reverses"
+    [pt.key_sort]="ordenar: nome/tamanho/data/extensão, R inverte"
+    [es.key_sort]="ordenar: nombre/tamaño/fecha/extensión, R invierte"
+    [en.key_mark]="mark/unmark · a mark all · A unmark all"
+    [pt.key_mark]="marcar/desmarcar · a marca todos · A desmarca"
+    [es.key_mark]="marcar/desmarcar · a marca todo · A desmarca"
+    [en.key_orbit]="save orbit (bookmark) · ' jump to orbit"
+    [pt.key_orbit]="salvar órbita (marcador) · ' salta para a órbita"
+    [es.key_orbit]="guardar órbita (marcador) · ' salta a la órbita"
+    [en.key_ops]="copy · x move · d trash · D delete forever"
+    [pt.key_ops]="copiar · x mover · d lixeira · D apagar definitivo"
+    [es.key_ops]="copiar · x mover · d papelera · D borrar definitivo"
+    [en.key_more]="rename · n new file · N new folder · u duplicate · L symlink"
+    [pt.key_more]="renomear · n novo arquivo · N nova pasta · u duplicar · L symlink"
+    [es.key_more]="renombrar · n nuevo archivo · N nueva carpeta · u duplicar · L symlink"
+    [en.key_arch]="compress selection · e extract · t test archive"
+    [pt.key_arch]="compactar seleção · e extrair · t testar compactado"
+    [es.key_arch]="comprimir selección · e extraer · t probar comprimido"
+    [en.key_misc]="edit · o open · ! run · T terminal here · p properties · # sha256"
+    [pt.key_misc]="editar · o abrir · ! executar · T terminal aqui · p propriedades · # sha256"
+    [es.key_misc]="editar · o abrir · ! ejecutar · T terminal aquí · p propiedades · # sha256"
+    [en.key_quit]="quit"
+    [pt.key_quit]="sair"
+    [es.key_quit]="salir"
+    [en.examples]="Examples:"
+    [pt.examples]="Exemplos:"
+    [es.examples]="Ejemplos:"
+    [en.not_a_dir]="%s: not a folder: %s\n"
+    [pt.not_a_dir]="%s: não é uma pasta: %s\n"
+    [es.not_a_dir]="%s: no es una carpeta: %s\n"
+    [en.unknown_option]="%s: unknown option: %s\n"
+    [pt.unknown_option]="%s: opção desconhecida: %s\n"
+    [es.unknown_option]="%s: opción desconocida: %s\n"
+    [en.items]="%s item(s)"
+    [pt.items]="%s item(ns)"
+    [es.items]="%s elemento(s)"
+    [en.marked]="%s marked"
+    [pt.marked]="%s marcado(s)"
+    [es.marked]="%s marcado(s)"
+    [en.empty]="(empty)"
+    [pt.empty]="(vazio)"
+    [es.empty]="(vacío)"
+    [en.preview]="PREVIEW"
+    [pt.preview]="PRÉVIA"
+    [es.preview]="VISTA PREVIA"
+    [en.search_prompt]="search: "
+    [pt.search_prompt]="busca: "
+    [es.search_prompt]="búsqueda: "
+    [en.filter_prompt]="filter: "
+    [pt.filter_prompt]="filtro: "
+    [es.filter_prompt]="filtro: "
+    [en.goto_prompt]="go to: "
+    [pt.goto_prompt]="ir para: "
+    [es.goto_prompt]="ir a: "
+    [en.name_prompt]="name: "
+    [pt.name_prompt]="nome: "
+    [es.name_prompt]="nombre: "
+    [en.dest_prompt]="destination folder: "
+    [pt.dest_prompt]="pasta de destino: "
+    [es.dest_prompt]="carpeta de destino: "
+    [en.confirm]="confirm? [y/N] "
+    [pt.confirm]="confirma? [s/N] "
+    [es.confirm]="¿confirmar? [s/N] "
+    [en.cancelled]="cancelled"
+    [pt.cancelled]="cancelado"
+    [es.cancelled]="cancelado"
+    [en.done]="done"
+    [pt.done]="pronto"
+    [es.done]="listo"
+    [en.failed]="failed: %s"
+    [pt.failed]="falhou: %s"
+    [es.failed]="falló: %s"
+    [en.missing_tool]="missing tool: %s"
+    [pt.missing_tool]="ferramenta ausente: %s"
+    [es.missing_tool]="herramienta ausente: %s"
+    [en.trash_confirm]="move %s item(s) (%s) to trash?"
+    [pt.trash_confirm]="mover %s item(ns) (%s) para a lixeira?"
+    [es.trash_confirm]="¿mover %s elemento(s) (%s) a la papelera?"
+    [en.delete_confirm]="DELETE FOREVER %s item(s) (%s)?"
+    [pt.delete_confirm]="APAGAR DEFINITIVO %s item(ns) (%s)?"
+    [es.delete_confirm]="¿BORRAR PARA SIEMPRE %s elemento(s) (%s)?"
+    [en.overwrite_confirm]="destination exists, overwrite? %s"
+    [pt.overwrite_confirm]="destino existe, sobrescrever? %s"
+    [es.overwrite_confirm]="el destino existe, ¿sobrescribir? %s"
+    [en.orbit_saved]="orbit '%s' saved: %s"
+    [pt.orbit_saved]="órbita '%s' salva: %s"
+    [es.orbit_saved]="órbita '%s' guardada: %s"
+    [en.orbit_missing]="no orbit on key '%s'"
+    [pt.orbit_missing]="sem órbita na tecla '%s'"
+    [es.orbit_missing]="sin órbita en la tecla '%s'"
+    [en.press_key]="press a key for the orbit…"
+    [pt.press_key]="pressione uma tecla para a órbita…"
+    [es.press_key]="pulsa una tecla para la órbita…"
+    [en.sort_by]="sort: %s"
+    [pt.sort_by]="ordem: %s"
+    [es.sort_by]="orden: %s"
+    [en.archive_ok]="archive OK: %s"
+    [pt.archive_ok]="compactado OK: %s"
+    [es.archive_ok]="comprimido OK: %s"
+    [en.archive_bad]="archive BROKEN: %s"
+    [pt.archive_bad]="compactado QUEBRADO: %s"
+    [es.archive_bad]="comprimido DAÑADO: %s"
+    [en.compress_format]="format [zip|tar|tar.gz|tar.xz|tar.zst|7z]: "
+    [pt.compress_format]="formato [zip|tar|tar.gz|tar.xz|tar.zst|7z]: "
+    [es.compress_format]="formato [zip|tar|tar.gz|tar.xz|tar.zst|7z]: "
+    [en.compress_layout]="layout: [r]oot of archive / [f]older inside: "
+    [pt.compress_layout]="estrutura: [r]aiz do arquivo / [p]asta dentro: "
+    [es.compress_layout]="estructura: [r]aíz del archivo / [c]arpeta dentro: "
+    [en.extract_where]="extract: [h]ere / [f]older named after archive / [d]estination: "
+    [pt.extract_where]="extrair: [a]qui / [p]asta com nome do arquivo / [d]estino: "
+    [es.extract_where]="extraer: [a]quí / [c]arpeta con nombre del archivo / [d]estino: "
+    [en.inside_archive]="inside archive — e extracts item, Backspace goes up"
+    [pt.inside_archive]="dentro do compactado — e extrai o item, Backspace sobe"
+    [es.inside_archive]="dentro del comprimido — e extrae el elemento, Backspace sube"
+    [en.properties]="Properties"
+    [pt.properties]="Propriedades"
+    [es.properties]="Propiedades"
+    [en.checksum]="sha256: %s"
+    [pt.checksum]="sha256: %s"
+    [es.checksum]="sha256: %s"
+    [en.dir_size]="recursive size: %s"
+    [pt.dir_size]="tamanho recursivo: %s"
+    [es.dir_size]="tamaño recursivo: %s"
+    [en.chmod_prompt]="chmod (e.g. 755, +x, u+w): "
+    [pt.chmod_prompt]="chmod (ex. 755, +x, u+w): "
+    [es.chmod_prompt]="chmod (ej. 755, +x, u+w): "
+    [en.help_hint]="? help · q quit"
+    [pt.help_hint]="? ajuda · q sair"
+    [es.help_hint]="? ayuda · q salir"
+)
+msg() {
+    local key="$1"; shift
+    # shellcheck disable=SC2059 # format strings are ours, from MESSAGES
+    printf "${MESSAGES[$LANG_CODE.$key]:-${MESSAGES[en.$key]:-$key}}" "$@"
+}
+
+# ── config: whitelist parse, never source ───────────────────────────
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/shell_utils/orbe.conf"
+CFG_ICONS="unicode"        # unicode | ascii
+CFG_SHOW_HIDDEN=0
+CFG_SORT="name"            # name | size | date | ext
+CFG_SORT_REVERSE=0
+CFG_PREVIEW_PCT=45
+load_config() {
+    [[ -f "$CONFIG_FILE" ]] || return 0
+    local key value
+    while IFS='=' read -r key value; do
+        key="${key//[[:space:]]/}"; value="${value//[[:space:]]/}"
+        case "$key" in
+            icons)       [[ "$value" == ascii || "$value" == unicode ]] && CFG_ICONS="$value" ;;
+            show_hidden) [[ "$value" == 0 || "$value" == 1 ]] && CFG_SHOW_HIDDEN="$value" ;;
+            sort)        [[ "$value" =~ ^(name|size|date|ext)$ ]] && CFG_SORT="$value" ;;
+            sort_reverse) [[ "$value" == 0 || "$value" == 1 ]] && CFG_SORT_REVERSE="$value" ;;
+            preview_pct) [[ "$value" =~ ^[0-9]+$ ]] && (( value >= 20 && value <= 70 )) && CFG_PREVIEW_PCT="$value" ;;
+        esac
+    done < "$CONFIG_FILE"
+}
+
+# ── small utilities ─────────────────────────────────────────────────
+have() { command -v "$1" >/dev/null 2>&1; }
+human_size() {
+    local bytes="${1:-0}"
+    [[ "$bytes" =~ ^[0-9]+$ ]] || { printf '%s' "-"; return; }
+    # Pure integer math: awk prints decimal commas under pt_BR/es_ES
+    # locales, which bash printf '%.1f' rejects (the line-238 error).
+    if   (( bytes < 1024 ));       then printf '%d B' "$bytes"
+    elif (( bytes < 1048576 ));    then printf '%d.%d K' $(( bytes / 1024 )) $(( (bytes % 1024) * 10 / 1024 ))
+    elif (( bytes < 1073741824 )); then printf '%d.%d M' $(( bytes / 1048576 )) $(( (bytes % 1048576) * 10 / 1048576 ))
+    else printf '%d.%d G' $(( bytes / 1073741824 )) $(( (bytes % 1073741824) * 10 / 1073741824 )); fi
+}
+path_size() { # bytes, recursive for folders
+    if [[ -d "$1" && ! -L "$1" ]]; then du -sb -- "$1" 2>/dev/null | awk '{print $1}'
+    else stat -c %s -- "$1" 2>/dev/null || printf '0'; fi
+}
+icon_for() { # name is_dir is_link is_exec
+    local name="$1" is_dir="$2" is_link="$3" is_exec="$4"
+    if [[ "$CFG_ICONS" == ascii ]]; then
+        (( is_link )) && { printf '@'; return; }
+        (( is_dir )) && { printf '/'; return; }
+        (( is_exec )) && { printf '*'; return; }
+        printf ' '; return
+    fi
+    (( is_link )) && { printf '🔗'; return; }
+    (( is_dir )) && { printf '📁'; return; }
+    case "${name,,}" in
+        *.zip|*.tar|*.tar.gz|*.tgz|*.tar.xz|*.txz|*.tar.zst|*.7z|*.rar|*.gz|*.xz|*.zst|*.bz2) printf '🗜' ;;
+        *.png|*.jpg|*.jpeg|*.gif|*.webp|*.svg|*.bmp|*.ico) printf '🖼' ;;
+        *.mp3|*.ogg|*.flac|*.wav|*.m4a) printf '🎵' ;;
+        *.mp4|*.mkv|*.webm|*.avi|*.mov) printf '🎬' ;;
+        *.pdf) printf '📕' ;;
+        *.md|*.txt|*.log) printf '📄' ;;
+        *.sh|*.bash|*.zsh|*.fish|*.py|*.js|*.ts|*.c|*.h|*.rs|*.go) printf '⌨' ;;
+        *) (( is_exec )) && printf '⚙' || printf '·' ;;
+    esac
+}
+is_archive() {
+    case "${1,,}" in
+        *.zip|*.tar|*.tar.gz|*.tgz|*.tar.xz|*.txz|*.tar.zst|*.7z|*.rar) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+archive_kind() {
+    case "${1,,}" in
+        *.zip) printf 'zip' ;; *.7z) printf '7z' ;; *.rar) printf 'rar' ;;
+        *.tar.gz|*.tgz) printf 'tar.gz' ;; *.tar.xz|*.txz) printf 'tar.xz' ;;
+        *.tar.zst) printf 'tar.zst' ;; *.tar) printf 'tar' ;; *) printf '' ;;
+    esac
+}
+
+# ── archive engine: compress / extract / list / test ────────────────
+# compress_items <format> <layout:root|folder> <out> <item...>
+#   root   -> items go straight to the archive root
+#   folder -> items go inside a folder named after the archive
+compress_items() {
+    local format="$1" layout="$2" out="$3"; shift 3
+    local -a items=("$@")
+    (( ${#items[@]} > 0 )) || return 1
+    local base parent stage=""
+    base="$(basename -- "$out")"; base="${base%%.*}"
+    parent="$(dirname -- "${items[0]}")"
+    local -a names=()
+    local it
+    for it in "${items[@]}"; do names+=("$(basename -- "$it")"); done
+
+    if [[ "$layout" == folder ]]; then
+        stage="$(mktemp -d)" || return 1
+        mkdir -p -- "$stage/$base"
+        for it in "${items[@]}"; do cp -a -- "$it" "$stage/$base/"; done
+        parent="$stage"; names=("$base")
+    fi
+    local rc=0
+    case "$format" in
+        zip)
+            have zip || { msg missing_tool zip >&2; rc=1; }
+            (( rc == 0 )) && ( cd -- "$parent" && zip -qr "$out" -- "${names[@]}" ) || rc=1 ;;
+        tar|tar.gz|tar.xz|tar.zst)
+            local flag=""
+            case "$format" in
+                tar.gz) flag="z" ;; tar.xz) flag="J" ;; tar.zst) flag="--zstd" ;;
+            esac
+            # shellcheck disable=SC2086 # flag is ours, from the case above
+            tar -c${flag} -f "$out" -C "$parent" -- "${names[@]}" || rc=1 ;;
+        7z)
+            have 7z || { msg missing_tool 7z >&2; rc=1; }
+            (( rc == 0 )) && ( cd -- "$parent" && 7z a -bd -- "$out" "${names[@]}" >/dev/null ) || rc=1 ;;
+        *) rc=1 ;;
+    esac
+    [[ -n "$stage" ]] && rm -rf -- "$stage"
+    return "$rc"
+}
+
+# archive_list <file> -> one entry per line (paths inside the archive)
+archive_list() {
+    local file="$1" kind; kind="$(archive_kind "$file")"
+    case "$kind" in
+        zip)  have unzip || { msg missing_tool unzip >&2; return 1; }
+              unzip -Z1 -- "$file" 2>/dev/null ;;
+        7z)   have 7z || { msg missing_tool 7z >&2; return 1; }
+              7z l -ba -slt -- "$file" 2>/dev/null | sed -n 's/^Path = //p' ;;
+        rar)  if have unrar; then unrar lb -- "$file" 2>/dev/null
+              elif have 7z; then 7z l -ba -slt -- "$file" 2>/dev/null | sed -n 's/^Path = //p'
+              else msg missing_tool unrar >&2; return 1; fi ;;
+        tar|tar.gz|tar.xz|tar.zst) tar -tf "$file" 2>/dev/null ;;
+        *) return 1 ;;
+    esac
+}
+
+# extract_archive <file> <dest_dir> [inner_path]
+extract_archive() {
+    local file="$1" dest="$2" inner="${3:-}" kind
+    kind="$(archive_kind "$file")"
+    mkdir -p -- "$dest" || return 1
+    case "$kind" in
+        zip)  have unzip || { msg missing_tool unzip >&2; return 1; }
+              if [[ -n "$inner" ]]; then unzip -qo -- "$file" "$inner" -d "$dest"
+              else unzip -qo -- "$file" -d "$dest"; fi ;;
+        7z)   have 7z || { msg missing_tool 7z >&2; return 1; }
+              if [[ -n "$inner" ]]; then 7z x -y -bd -o"$dest" -- "$file" "$inner" >/dev/null
+              else 7z x -y -bd -o"$dest" -- "$file" >/dev/null; fi ;;
+        rar)  if have unrar; then
+                  if [[ -n "$inner" ]]; then unrar x -o+ -- "$file" "$inner" "$dest/" >/dev/null
+                  else unrar x -o+ -- "$file" "$dest/" >/dev/null; fi
+              elif have 7z; then 7z x -y -bd -o"$dest" -- "$file" ${inner:+"$inner"} >/dev/null
+              else msg missing_tool unrar >&2; return 1; fi ;;
+        tar|tar.gz|tar.xz|tar.zst)
+              if [[ -n "$inner" ]]; then tar -xf "$file" -C "$dest" -- "$inner"
+              else tar -xf "$file" -C "$dest"; fi ;;
+        *) return 1 ;;
+    esac
+}
+
+archive_test() {
+    local file="$1" kind; kind="$(archive_kind "$file")"
+    case "$kind" in
+        zip)  have unzip && unzip -tqq -- "$file" >/dev/null 2>&1 ;;
+        7z)   have 7z && 7z t -bd -- "$file" >/dev/null 2>&1 ;;
+        rar)  if have unrar; then unrar t -- "$file" >/dev/null 2>&1
+              elif have 7z; then 7z t -bd -- "$file" >/dev/null 2>&1
+              else return 1; fi ;;
+        tar|tar.gz|tar.xz|tar.zst) tar -tf "$file" >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+
+# extract one inner file to a temp path for preview; prints the path
+archive_preview_file() {
+    local file="$1" inner="$2" tmp
+    tmp="$(mktemp -d)" || return 1
+    if extract_archive "$file" "$tmp" "$inner" >/dev/null 2>&1 && [[ -f "$tmp/$inner" ]]; then
+        printf '%s' "$tmp/$inner"
+    else
+        rm -rf -- "$tmp"; return 1
+    fi
+}
+
+# ── trash: trash-cli when present, manual freedesktop trash else ────
+trash_items() {
+    local -a items=("$@")
+    if have trash-put; then trash-put -- "${items[@]}"; return $?; fi
+    local trash_home="${XDG_DATA_HOME:-$HOME/.local/share}/Trash"
+    mkdir -p -- "$trash_home/files" "$trash_home/info" || return 1
+    local it base dest n
+    for it in "${items[@]}"; do
+        base="$(basename -- "$it")"; dest="$trash_home/files/$base"; n=1
+        while [[ -e "$dest" ]]; do dest="$trash_home/files/$base.$n"; n=$((n+1)); done
+        {
+            printf '[Trash Info]\nPath=%s\n' "$(readlink -f -- "$it")"
+            printf 'DeletionDate=%s\n' "$(date +%Y-%m-%dT%H:%M:%S)"
+        } >| "$trash_home/info/$(basename -- "$dest").trashinfo"
+        mv -- "$it" "$dest" || return 1
+    done
+}
+
+# ── sixel detection (DA + cell size CSI 16t, as in the new preview) ─
+SIXEL_SUPPORTED=0 TERM_CELL_W=8 TERM_CELL_H=16
+detect_sixel_support() {
+    SIXEL_SUPPORTED=0; TERM_CELL_W=8; TERM_CELL_H=16
+    [[ -n "${LSIX_FORCE_SIXEL_SUPPORT:-}" || -n "${ORBE_FORCE_SIXEL:-}" ]] && SIXEL_SUPPORTED=1
+    [[ -t 0 && -t 1 ]] || return 0
+    if (( ! SIXEL_SUPPORTED )); then
+        local -a reply=(); local code
+        IFS=";?c" read -ra reply -s -t 0.3 -d "c" -p $'\e[c' >&2 || true
+        for code in "${reply[@]:-}"; do
+            [[ "$code" == "4" ]] && { SIXEL_SUPPORTED=1; break; }
+        done
+    fi
+    [[ "${TERM:-}" == yaft* ]] && SIXEL_SUPPORTED=1
+    if (( SIXEL_SUPPORTED )); then
+        local response height width
+        IFS= read -r -s -t 0.25 -d 't' -p $'\e[16t' response >&2 || true
+        response=${response#*6;}
+        if [[ "$response" == *";"* ]]; then
+            height=${response%%;*}; width=${response#*;}
+            height=${height//[^0-9]/}; width=${width//[^0-9]/}
+            if [[ -n "$height" && -n "$width" ]] && (( height >= 4 && height <= 200 && width >= 2 && width <= 200 )); then
+                TERM_CELL_H=$height; TERM_CELL_W=$width
+            fi
+        fi
+    fi
+}
+
+# ── state ───────────────────────────────────────────────────────────
+CUR_DIR="$PWD"
+ARCHIVE_FILE=""        # when browsing inside an archive
+ARCHIVE_PREFIX=""      # folder prefix inside the archive
+declare -a E_NAME=() E_PATH=() E_DIR=() E_SIZE=()
+declare -A MARKED=() ORBITS=()
+CURSOR=0 OFFSET=0
+SHOW_HIDDEN=0 SORT_MODE="name" SORT_REVERSE=0 FILTER=""
+STATUS_MSG=""
+declare -a HISTORY=()
+HIST_IDX=-1
+ROWS=24 COLS=80
+
+load_entries() {
+    E_NAME=(); E_PATH=(); E_DIR=(); E_SIZE=()
+    local -a raw=()
+    if [[ -n "$ARCHIVE_FILE" ]]; then
+        local entry rest first
+        local -A seen=()
+        while IFS= read -r entry; do
+            [[ "$entry" == "$ARCHIVE_PREFIX"* ]] || continue
+            rest="${entry#"$ARCHIVE_PREFIX"}"
+            [[ -n "$rest" ]] || continue
+            first="${rest%%/*}"
+            if [[ "$rest" == */* ]]; then
+                [[ -n "${seen[$first]:-}" ]] && continue
+                seen["$first"]=1
+                raw+=("$first"$'\t'"1"$'\t'"0")
+            else
+                raw+=("$first"$'\t'"0"$'\t'"0")
+            fi
+        done < <(archive_list "$ARCHIVE_FILE")
+    else
+        local f name
+        shopt -s nullglob dotglob
+        for f in "$CUR_DIR"/*; do
+            name="$(basename -- "$f")"
+            (( SHOW_HIDDEN )) || [[ "$name" != .* ]] || continue
+            if [[ -d "$f" ]]; then raw+=("$name"$'\t'"1"$'\t'"0")
+            else raw+=("$name"$'\t'"0"$'\t'"$(stat -c %s -- "$f" 2>/dev/null || printf 0)"); fi
+        done
+        shopt -u dotglob
+    fi
+    # filter
+    local -a kept=()
+    local line
+    for line in "${raw[@]:-}"; do
+        [[ -n "$line" ]] || continue
+        if [[ -n "$FILTER" ]]; then
+            [[ "${line,,}" == *"${FILTER,,}"* ]] || continue
+        fi
+        kept+=("$line")
+    done
+    # sort: folders first, then by mode
+    local sorted
+    sorted="$(printf '%s\n' "${kept[@]:-}" | {
+        if [[ "$SORT_MODE" == size ]]; then sort -t$'\t' -k2,2r -k3,3nr
+        elif [[ "$SORT_MODE" == ext ]]; then sort -t$'\t' -k2,2r -k1,1
+        else sort -t$'\t' -k2,2r -k1,1; fi
+    })"
+    if [[ "$SORT_MODE" == date && -z "$ARCHIVE_FILE" ]]; then
+        sorted="$(printf '%s\n' "${kept[@]:-}" | while IFS=$'\t' read -r n d s; do
+            printf '%s\t%s\t%s\t%s\n' "$(stat -c %Y -- "$CUR_DIR/$n" 2>/dev/null || printf 0)" "$n" "$d" "$s"
+        done | sort -t$'\t' -k3,3r -k1,1nr | cut -f2-)"
+    fi
+    (( SORT_REVERSE )) && sorted="$(printf '%s\n' "$sorted" | tac)"
+    local n d s
+    while IFS=$'\t' read -r n d s; do
+        [[ -n "$n" ]] || continue
+        E_NAME+=("$n"); E_DIR+=("$d"); E_SIZE+=("${s:-0}")
+        if [[ -n "$ARCHIVE_FILE" ]]; then E_PATH+=("$ARCHIVE_PREFIX$n")
+        else E_PATH+=("$CUR_DIR/$n"); fi
+    done <<< "$sorted"
+    (( CURSOR >= ${#E_NAME[@]} )) && CURSOR=$(( ${#E_NAME[@]} > 0 ? ${#E_NAME[@]} - 1 : 0 ))
+    (( CURSOR < 0 )) && CURSOR=0
+}
+
+selected_paths() { # marked ones, else the cursor entry
+    local -a out=()
+    local p
+    for p in "${!MARKED[@]}"; do out+=("$p"); done
+    if (( ${#out[@]} == 0 )) && (( ${#E_PATH[@]} > 0 )); then
+        out=("${E_PATH[CURSOR]}")
+    fi
+    printf '%s\n' "${out[@]:-}"
+}
+total_size_of() {
+    local total=0 p
+    while IFS= read -r p; do
+        [[ -n "$p" ]] && total=$(( total + $(path_size "$p") ))
+    done <<< "$1"
+    printf '%s' "$total"
+}
+
+# ── preview: always present ─────────────────────────────────────────
+
+# sanitize_preview: strip OSC hyperlinks (bat md links), truncate by
+# VISIBLE width keeping SGR codes intact, and always close attributes
+# so underline/color never leaks into the file list column.
+sanitize_preview() { # width ; stdin -> stdout
+    awk -v W="$1" '
+    {
+        line=$0
+        gsub(/\t/, "    ", line)
+        gsub(/\033\]8;;[^\a\033]*(\a|\033\\)/, "", line)
+        gsub(/\033\][^\a\033]*(\a|\033\\)/, "", line)
+        out=""; vis=0; i=1; n=length(line)
+        while (i<=n) {
+            c=substr(line,i,1)
+            if (c=="\033") {
+                j=i+1
+                if (substr(line,j,1)=="[") { j++; while (j<=n && substr(line,j,1) !~ /[A-Za-z]/) j++; j++ }
+                else j++
+                out=out substr(line,i,j-i); i=j; continue
+            }
+            if (vis>=W) break
+            out=out c; vis++; i++
+        }
+        print out "\033[0m"
+    }'
+}
+
+# preview_lines <path> <width> <height> -> text lines for the pane
+preview_lines() {
+    local path="$1" width="$2" height="$3"
+    if [[ -n "$ARCHIVE_FILE" ]]; then
+        if (( E_DIR[CURSOR] )); then
+            printf '%s/\n' "${E_NAME[CURSOR]}"
+            archive_list "$ARCHIVE_FILE" | grep -F -- "$ARCHIVE_PREFIX${E_NAME[CURSOR]}/" | head -n "$height"
+        else
+            local tmp; tmp="$(archive_preview_file "$ARCHIVE_FILE" "$path")" || { printf '%s\n' "$path"; return; }
+            preview_lines_file "$tmp" "$width" "$height"
+            rm -rf -- "$(dirname -- "$(dirname -- "$tmp")")" 2>/dev/null || true
+        fi
+        return
+    fi
+    preview_lines_file "$path" "$width" "$height"
+}
+preview_lines_file() {
+    local path="$1" width="$2" height="$3"
+    if [[ -d "$path" ]]; then
+        ls -la -- "$path" 2>/dev/null | head -n "$height" | cut -c1-"$width"
+        return
+    fi
+    if is_archive "$path"; then
+        archive_list "$path" 2>/dev/null | head -n "$height" | cut -c1-"$width"
+        return
+    fi
+    local mime; mime="$(file -b --mime-type -- "$path" 2>/dev/null || printf '')"
+    case "$mime" in
+        text/*|application/json|application/javascript|application/x-shellscript|inode/x-empty)
+            if have bat; then
+                bat --style=plain --color=always --terminal-width "$width" --line-range ":$height" -- "$path" 2>/dev/null
+            else
+                head -n "$height" -- "$path" 2>/dev/null | cut -c1-"$width"
+            fi ;;
+        image/*)
+            printf '%s\n' "$(file -b -- "$path" 2>/dev/null)"
+            have identify && identify -- "$path" 2>/dev/null | head -n 3 ;;
+        application/pdf)
+            have pdfinfo && pdfinfo -- "$path" 2>/dev/null | head -n "$height" \
+                || printf '%s\n' "$(file -b -- "$path" 2>/dev/null)" ;;
+        audio/*|video/*)
+            if have ffprobe; then
+                ffprobe -hide_banner -i "$path" 2>&1 | head -n "$height" | cut -c1-"$width"
+            else printf '%s\n' "$(file -b -- "$path" 2>/dev/null)"; fi ;;
+        *)
+            printf '%s\n' "$(file -b -- "$path" 2>/dev/null)"
+            stat -c '%s bytes · %a · %U:%G · %y' -- "$path" 2>/dev/null ;;
+    esac
+}
+# draw a sixel image into the preview pane when supported
+draw_sixel_preview() { # path row col width_cells height_cells
+    local path="$1" row="$2" col="$3" wcells="$4" hcells="$5"
+    (( SIXEL_SUPPORTED )) || return 1
+    have magick || return 1
+    local px_w=$(( wcells * TERM_CELL_W )) px_h=$(( hcells * TERM_CELL_H ))
+    printf '\033[%d;%dH' "$row" "$col"
+    magick -quiet -- "$path" -auto-orient -resize "${px_w}x${px_h}" sixel:- 2>/dev/null
+}
+
+# ── TUI ─────────────────────────────────────────────────────────────
+term_size() {
+    ROWS="$(tput lines 2>/dev/null || printf 24)"
+    COLS="$(tput cols 2>/dev/null || printf 80)"
+    [[ "$ROWS" =~ ^[0-9]+$ ]] || ROWS=24
+    [[ "$COLS" =~ ^[0-9]+$ ]] || COLS=80
+}
+cleanup_terminal() {
+    printf '\033[?7h\033[?1000l\033[?1006l\033[?25h\033[?1049l'
+    stty echo icanon 2>/dev/null || true
+}
+enter_terminal() {
+    printf '\033[?1049h\033[?25l\033[?1000h\033[?1006h\033[?7l'
+    stty -echo -icanon min 1 time 0 2>/dev/null || true
+}
+breadcrumb() {
+    if [[ -n "$ARCHIVE_FILE" ]]; then
+        printf '🗜 %s/%s' "$(basename -- "$ARCHIVE_FILE")" "$ARCHIVE_PREFIX"
+    else
+        printf '%s' "${CUR_DIR/#$HOME/\~}"
+    fi
+}
+render() {
+    term_size
+    local list_w=$(( COLS * (100 - CFG_PREVIEW_PCT) / 100 ))
+    local prev_w=$(( COLS - list_w - 1 ))
+    local body_h=$(( ROWS - 3 ))
+    (( body_h < 3 )) && body_h=3
+    # keep cursor visible
+    (( CURSOR < OFFSET )) && OFFSET=$CURSOR
+    (( CURSOR >= OFFSET + body_h )) && OFFSET=$(( CURSOR - body_h + 1 ))
+    local out=""
+    out+=$'\033[H\033[2J'
+    out+="${C_CYAN}◉ ${SCRIPT_NAME}${C_OFF} ${C_BOLD}$(breadcrumb)${C_OFF}"$'\n'
+    out+="${C_DIM}$(printf '─%.0s' $(seq 1 "$COLS"))${C_OFF}"$'\n'
+    # preview lines precomputed
+    local -a prev=()
+    if (( ${#E_PATH[@]} > 0 )); then
+        mapfile -t prev < <(preview_lines "${E_PATH[CURSOR]}" "$prev_w" "$body_h" | sanitize_preview "$prev_w")
+    fi
+    local i idx line name size mark icon
+    for (( i=0; i<body_h; i++ )); do
+        idx=$(( OFFSET + i ))
+        if (( idx < ${#E_NAME[@]} )); then
+            name="${E_NAME[idx]}"
+            mark=" "; [[ -n "${MARKED[${E_PATH[idx]}]:-}" ]] && mark="●"
+            local is_link=0 is_exec=0
+            if [[ -z "$ARCHIVE_FILE" ]]; then
+                [[ -L "${E_PATH[idx]}" ]] && is_link=1
+                [[ -x "${E_PATH[idx]}" ]] && is_exec=1
+            fi
+            icon="$(icon_for "$name" "${E_DIR[idx]}" "$is_link" "$is_exec")"
+            if (( E_DIR[idx] )); then size="—"; else size="$(human_size "${E_SIZE[idx]}")"; fi
+            # Manual visible-width padding: printf %-*s pads by BYTES,
+            # so accented names (Música) and wide emoji icons shifted
+            # the separator. Count characters, assume icon width 2
+            # (single-width icons get one compensating space), and
+            # right-align the size in exactly 7 visible columns.
+            local name_w=$(( list_w - 13 )) tname pad icon_pad="" size_pad
+            tname="${name:0:$name_w}"
+            printf -v pad '%*s' $(( name_w - ${#tname} )) ''
+            case "$icon" in '⌨'|'⚙'|'·'|'@'|'/'|'*'|' '|'🗜'|'🖼') icon_pad=' ' ;; esac
+            printf -v size_pad '%*s' $(( 7 - ${#size} )) ''
+            line="${mark} ${icon}${icon_pad} ${tname}${pad} ${size_pad}${size}"
+            if (( idx == CURSOR )); then line="${C_REV}${line}${C_OFF}"
+            elif (( E_DIR[idx] )); then line="${C_CYAN}${line}${C_OFF}"; fi
+        else
+            printf -v line '%-*s' "$list_w" ""
+        fi
+        local pline="${prev[i]:-}"
+        out+="${line} ${C_DIM}│${C_OFF} ${pline}${C_OFF}"$'\n'
+    done
+    local marked_count=${#MARKED[@]}
+    out+="${C_DIM}$(printf '─%.0s' $(seq 1 "$COLS"))${C_OFF}"$'\n'
+    out+="${C_YELLOW}$(msg items "${#E_NAME[@]}")${C_OFF} · $(msg marked "$marked_count") · $(msg sort_by "$SORT_MODE") · ${STATUS_MSG:-$(msg help_hint)}"
+    printf '%s' "$out"
+    # sixel image over the preview pane (images only, real terminal)
+    if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" && -f "${E_PATH[CURSOR]}" ]]; then
+        local mime; mime="$(file -b --mime-type -- "${E_PATH[CURSOR]}" 2>/dev/null || printf '')"
+        if [[ "$mime" == image/* ]] && (( SIXEL_SUPPORTED )); then
+            draw_sixel_preview "${E_PATH[CURSOR]}" 4 $(( list_w + 3 )) "$prev_w" $(( body_h - 2 )) || true
+        elif [[ "$mime" == image/* ]] && have chafa; then
+            printf '\033[4;%dH' $(( list_w + 3 ))
+            chafa -s "${prev_w}x$(( body_h - 2 ))" -- "${E_PATH[CURSOR]}" 2>/dev/null || true
+        fi
+    fi
+}
+prompt_line() { # label -> REPLY (gum when present, plain read else)
+    local label="$1"
+    printf '\033[%d;1H\033[2K%s' "$ROWS" "$label"
+    stty echo icanon 2>/dev/null || true
+    printf '\033[?25h'
+    IFS= read -r REPLY </dev/tty || REPLY=""
+    printf '\033[?25l'
+    stty -echo -icanon min 1 time 0 2>/dev/null || true
+}
+confirm() { # question -> 0 yes
+    local q="$1"
+    if have gum; then
+        cleanup_terminal
+        gum confirm "$q"; local rc=$?
+        enter_terminal
+        return "$rc"
+    fi
+    prompt_line "$q $(msg confirm)"
+    [[ "$REPLY" == [yYsS]* ]]
+}
+read_key() { # sets KEY to a symbolic name or single char
+    local k rest
+    IFS= read -rsn1 k </dev/tty || { KEY="q"; return; }
+    if [[ "$k" == $'\033' ]]; then
+        IFS= read -rsn2 -t 0.05 rest </dev/tty || rest=""
+        case "$rest" in
+            '[A') KEY="up" ;; '[B') KEY="down" ;; '[C') KEY="right" ;; '[D') KEY="left" ;;
+            '[H') KEY="home" ;; '[F') KEY="end" ;;
+            '[5') IFS= read -rsn1 -t 0.05 _ </dev/tty; KEY="pgup" ;;
+            '[6') IFS= read -rsn1 -t 0.05 _ </dev/tty; KEY="pgdn" ;;
+            '[<')
+                local seq=""; local ch
+                while IFS= read -rsn1 -t 0.05 ch </dev/tty; do
+                    seq+="$ch"; [[ "$ch" == M || "$ch" == m ]] && break
+                done
+                # SGR mouse: button;x;yM — wheel up=64 down=65
+                local btn="${seq%%;*}"
+                if [[ "$btn" == 64 ]]; then KEY="up"
+                elif [[ "$btn" == 65 ]]; then KEY="down"
+                else KEY="mouse"; MOUSE_SEQ="$seq"; fi ;;
+            '') KEY="esc" ;;
+            *) KEY="esc" ;;
+        esac
+    elif [[ "$k" == $'\n' || "$k" == $'\r' ]]; then KEY="enter"
+    elif [[ "$k" == $'\177' || "$k" == $'\010' ]]; then KEY="backspace"
+    elif [[ "$k" == ' ' ]]; then KEY="space"
+    else KEY="$k"; fi
+}
+MOUSE_SEQ=""
+
+# ── operations ──────────────────────────────────────────────────────
+go_to() { # folder
+    [[ -d "$1" ]] || { STATUS_MSG="$(msg failed "$1")"; return 1; }
+    CUR_DIR="$(readlink -f -- "$1")"
+    ARCHIVE_FILE=""; ARCHIVE_PREFIX=""
+    HISTORY=("${HISTORY[@]:0:$((HIST_IDX+1))}" "$CUR_DIR")
+    HIST_IDX=$(( ${#HISTORY[@]} - 1 ))
+    CURSOR=0; OFFSET=0; MARKED=()
+    load_entries
+}
+open_current() {
+    (( ${#E_PATH[@]} > 0 )) || return 0
+    local path="${E_PATH[CURSOR]}" name="${E_NAME[CURSOR]}"
+    if [[ -n "$ARCHIVE_FILE" ]]; then
+        if (( E_DIR[CURSOR] )); then
+            ARCHIVE_PREFIX="$ARCHIVE_PREFIX$name/"; CURSOR=0; load_entries
+        else
+            local tmp; tmp="$(archive_preview_file "$ARCHIVE_FILE" "$path")" \
+                && { cleanup_terminal; "${EDITOR:-vi}" -- "$tmp"; enter_terminal; }
+        fi
+        return 0
+    fi
+    if [[ -d "$path" ]]; then go_to "$path"
+    elif is_archive "$path"; then
+        ARCHIVE_FILE="$path"; ARCHIVE_PREFIX=""; CURSOR=0; MARKED=(); load_entries
+        STATUS_MSG="$(msg inside_archive)"
+    elif [[ -x "$path" ]]; then
+        cleanup_terminal; "$path"; printf '\n'; read -rsn1 -p "" </dev/tty || true; enter_terminal
+    else
+        cleanup_terminal; xdg-open -- "$path" >/dev/null 2>&1 & enter_terminal
+    fi
+}
+go_back() {
+    if [[ -n "$ARCHIVE_FILE" ]]; then
+        if [[ -n "$ARCHIVE_PREFIX" ]]; then
+            ARCHIVE_PREFIX="${ARCHIVE_PREFIX%/}"; ARCHIVE_PREFIX="${ARCHIVE_PREFIX%/*}"
+            [[ -n "$ARCHIVE_PREFIX" ]] && ARCHIVE_PREFIX="$ARCHIVE_PREFIX/"
+            CURSOR=0; load_entries
+        else
+            local dir; dir="$(dirname -- "$ARCHIVE_FILE")"
+            ARCHIVE_FILE=""; ARCHIVE_PREFIX=""; go_to "$dir"
+        fi
+        return 0
+    fi
+    [[ "$CUR_DIR" != "/" ]] && go_to "$(dirname -- "$CUR_DIR")"
+}
+op_copy_move() { # copy|move
+    local mode="$1" sel; sel="$(selected_paths)"
+    [[ -n "$sel" && -z "$ARCHIVE_FILE" ]] || return 0
+    prompt_line "$(msg dest_prompt)"; local dest="${REPLY/#\~/$HOME}"
+    [[ -n "$dest" ]] || { STATUS_MSG="$(msg cancelled)"; return 0; }
+    mkdir -p -- "$dest" || { STATUS_MSG="$(msg failed "$dest")"; return 0; }
+    local p target rc=0
+    while IFS= read -r p; do
+        [[ -n "$p" ]] || continue
+        target="$dest/$(basename -- "$p")"
+        if [[ -e "$target" ]] && ! confirm "$(msg overwrite_confirm "$target")"; then continue; fi
+        if [[ "$mode" == copy ]]; then
+            if have rsync; then rsync -a --info=progress2 -- "$p" "$dest/" >/dev/null 2>&1 || rc=1
+            else cp -a -- "$p" "$dest/" || rc=1; fi
+        else
+            mv -- "$p" "$dest/" || rc=1
+        fi
+    done <<< "$sel"
+    MARKED=(); load_entries
+    (( rc == 0 )) && STATUS_MSG="$(msg done)" || STATUS_MSG="$(msg failed "$mode")"
+}
+op_trash_delete() { # trash|delete
+    local mode="$1" sel; sel="$(selected_paths)"
+    [[ -n "$sel" ]] || return 0
+    local count total
+    count="$(printf '%s\n' "$sel" | grep -c .)"
+    if [[ -n "$ARCHIVE_FILE" ]]; then total="—"; else total="$(human_size "$(total_size_of "$sel")")"; fi
+    if [[ "$mode" == trash ]]; then
+        confirm "$(msg trash_confirm "$count" "$total")" || { STATUS_MSG="$(msg cancelled)"; return 0; }
+    else
+        confirm "$(msg delete_confirm "$count" "$total")" || { STATUS_MSG="$(msg cancelled)"; return 0; }
+    fi
+    local -a items=(); local p
+    while IFS= read -r p; do [[ -n "$p" ]] && items+=("$p"); done <<< "$sel"
+    if [[ "$mode" == trash ]]; then trash_items "${items[@]}"
+    else rm -rf -- "${items[@]}"; fi
+    MARKED=(); load_entries; STATUS_MSG="$(msg done)"
+}
+op_compress() {
+    local sel; sel="$(selected_paths)"
+    [[ -n "$sel" && -z "$ARCHIVE_FILE" ]] || return 0
+    prompt_line "$(msg compress_format)"; local format="${REPLY:-tar.gz}"
+    [[ "$format" =~ ^(zip|tar|tar\.gz|tar\.xz|tar\.zst|7z)$ ]] || { STATUS_MSG="$(msg failed "$format")"; return 0; }
+    prompt_line "$(msg compress_layout)"; local layout="root"
+    [[ "$REPLY" == [fFpPcC]* ]] && layout="folder"
+    prompt_line "$(msg name_prompt)"; local name="$REPLY"
+    [[ -n "$name" ]] || name="archive"
+    local out="$CUR_DIR/$name.$format"
+    [[ -e "$out" ]] && ! confirm "$(msg overwrite_confirm "$out")" && { STATUS_MSG="$(msg cancelled)"; return 0; }
+    local -a items=(); local p
+    while IFS= read -r p; do [[ -n "$p" ]] && items+=("$p"); done <<< "$sel"
+    if compress_items "$format" "$layout" "$out" "${items[@]}"; then
+        MARKED=(); load_entries; STATUS_MSG="$(msg done): $out"
+    else STATUS_MSG="$(msg failed "$out")"; fi
+}
+op_extract() {
+    if [[ -n "$ARCHIVE_FILE" ]]; then
+        # extract current item (or marked) to CUR_DIR's parent folder choice
+        prompt_line "$(msg dest_prompt)"; local dest="${REPLY/#\~/$HOME}"
+        [[ -n "$dest" ]] || dest="$(dirname -- "$ARCHIVE_FILE")"
+        local sel; sel="$(selected_paths)"; local p rc=0
+        while IFS= read -r p; do
+            [[ -n "$p" ]] || continue
+            extract_archive "$ARCHIVE_FILE" "$dest" "$p" || rc=1
+        done <<< "$sel"
+        (( rc == 0 )) && STATUS_MSG="$(msg done)" || STATUS_MSG="$(msg failed extract)"
+        return 0
+    fi
+    (( ${#E_PATH[@]} > 0 )) || return 0
+    local file="${E_PATH[CURSOR]}"
+    is_archive "$file" || return 0
+    prompt_line "$(msg extract_where)"; local where="$REPLY" dest
+    case "$where" in
+        [fFpPcC]*)
+            local base; base="$(basename -- "$file")"; base="${base%%.*}"
+            dest="$CUR_DIR/$base" ;;
+        [dD]*)
+            prompt_line "$(msg dest_prompt)"; dest="${REPLY/#\~/$HOME}"
+            [[ -n "$dest" ]] || { STATUS_MSG="$(msg cancelled)"; return 0; } ;;
+        *) dest="$CUR_DIR" ;;
+    esac
+    if extract_archive "$file" "$dest"; then
+        load_entries; STATUS_MSG="$(msg done): $dest"
+    else STATUS_MSG="$(msg failed "$file")"; fi
+}
+show_properties() {
+    (( ${#E_PATH[@]} > 0 )) || return 0
+    local path="${E_PATH[CURSOR]}"
+    cleanup_terminal
+    printf '%s\n' "${C_CYAN}◉ $(msg properties)${C_OFF}"
+    if [[ -n "$ARCHIVE_FILE" ]]; then
+        printf '%s\n' "$ARCHIVE_FILE :: $path"
+    else
+        stat -- "$path" 2>/dev/null
+        file -b -- "$path" 2>/dev/null
+        printf '%s\n' "$(msg dir_size "$(human_size "$(path_size "$path")")")"
+    fi
+    read -rsn1 -p "" </dev/tty || true
+    enter_terminal
+}
+show_help_overlay() {
+    cleanup_terminal
+    usage
+    read -rsn1 -p "" </dev/tty || true
+    enter_terminal
+}
+
+usage() {
+    cat <<EOF | { echo -e "$(cat)"; }
+${C_CYAN}◉ ${SCRIPT_NAME} ${VERSION}${C_OFF} — $(msg tagline)
+
+${C_GREEN}$(msg usage)${C_OFF}
+  ${SCRIPT_NAME} [folder]
+
+${C_GREEN}$(msg options)${C_OFF}
+  ${C_YELLOW}-h, --help${C_OFF}       $(msg opt_help)
+  ${C_YELLOW}--version${C_OFF}        $(msg opt_version)
+  ${C_YELLOW}[folder]${C_OFF}         $(msg opt_dir)
+
+${C_GREEN}$(msg keys)${C_OFF}
+  ${C_YELLOW}↑↓ jk${C_OFF}            $(msg key_nav)
+  ${C_YELLOW}Enter l →${C_OFF}        $(msg key_open)
+  ${C_YELLOW}⌫ h ←${C_OFF}            $(msg key_back)
+  ${C_YELLOW}/${C_OFF}                $(msg key_search)
+  ${C_YELLOW}f${C_OFF}                $(msg key_filter)
+  ${C_YELLOW}.${C_OFF}                $(msg key_hidden)
+  ${C_YELLOW}s${C_OFF}                $(msg key_sort)
+  ${C_YELLOW}Space a A${C_OFF}        $(msg key_mark)
+  ${C_YELLOW}m / '${C_OFF}            $(msg key_orbit)
+  ${C_YELLOW}y x d D${C_OFF}          $(msg key_ops)
+  ${C_YELLOW}r n N u L${C_OFF}        $(msg key_more)
+  ${C_YELLOW}z e t${C_OFF}            $(msg key_arch)
+  ${C_YELLOW}E o ! T p #${C_OFF}      $(msg key_misc)
+  ${C_YELLOW}q${C_OFF}                $(msg key_quit)
+
+${C_GREEN}$(msg examples)${C_OFF}
+  ${C_CYAN}${SCRIPT_NAME}${C_OFF}
+  ${C_CYAN}${SCRIPT_NAME} ~/Downloads${C_OFF}
+EOF
+}
+
+main_loop() {
+    load_config
+    SHOW_HIDDEN="$CFG_SHOW_HIDDEN"; SORT_MODE="$CFG_SORT"; SORT_REVERSE="$CFG_SORT_REVERSE"
+    detect_sixel_support
+    HISTORY=("$CUR_DIR"); HIST_IDX=0
+    load_entries
+    enter_terminal
+    trap 'cleanup_terminal' EXIT
+    trap 'render' WINCH
+    local key
+    while true; do
+        render
+        read_key; key="$KEY"
+        STATUS_MSG=""
+        case "$key" in
+            q) break ;;
+            up|k)   (( CURSOR > 0 )) && CURSOR=$((CURSOR-1)) ;;
+            down|j) (( CURSOR < ${#E_NAME[@]} - 1 )) && CURSOR=$((CURSOR+1)) ;;
+            pgup)   CURSOR=$(( CURSOR - ROWS + 5 )); (( CURSOR < 0 )) && CURSOR=0 ;;
+            pgdn)   CURSOR=$(( CURSOR + ROWS - 5 ))
+                    (( CURSOR >= ${#E_NAME[@]} )) && CURSOR=$(( ${#E_NAME[@]} - 1 )); (( CURSOR < 0 )) && CURSOR=0 ;;
+            home|g) CURSOR=0 ;;
+            end|G)  CURSOR=$(( ${#E_NAME[@]} - 1 )); (( CURSOR < 0 )) && CURSOR=0 ;;
+            enter|l|right) open_current ;;
+            backspace|h|left) go_back ;;
+            '~') go_to "$HOME" ;;
+            space)
+                if (( ${#E_PATH[@]} > 0 )); then
+                    local p="${E_PATH[CURSOR]}"
+                    if [[ -n "${MARKED[$p]:-}" ]]; then unset 'MARKED[$p]'; else MARKED["$p"]=1; fi
+                    (( CURSOR < ${#E_NAME[@]} - 1 )) && CURSOR=$((CURSOR+1))
+                fi ;;
+            a) local i; for (( i=0; i<${#E_PATH[@]}; i++ )); do MARKED["${E_PATH[i]}"]=1; done ;;
+            A) MARKED=() ;;
+            .)
+                SHOW_HIDDEN=$(( 1 - SHOW_HIDDEN )); load_entries ;;
+            s)
+                case "$SORT_MODE" in
+                    name) SORT_MODE="size" ;; size) SORT_MODE="date" ;;
+                    date) SORT_MODE="ext" ;; *) SORT_MODE="name" ;;
+                esac
+                load_entries; STATUS_MSG="$(msg sort_by "$SORT_MODE")" ;;
+            R) SORT_REVERSE=$(( 1 - SORT_REVERSE )); load_entries ;;
+            /)
+                prompt_line "$(msg search_prompt)"
+                if [[ -n "$REPLY" ]]; then
+                    local i found=-1
+                    for (( i=0; i<${#E_NAME[@]}; i++ )); do
+                        [[ "${E_NAME[i],,}" == *"${REPLY,,}"* ]] && { found=$i; break; }
+                    done
+                    (( found >= 0 )) && CURSOR=$found
+                fi ;;
+            f)
+                prompt_line "$(msg filter_prompt)"; FILTER="$REPLY"; CURSOR=0; load_entries ;;
+            m)
+                STATUS_MSG="$(msg press_key)"; render; read_key
+                ORBITS["$KEY"]="${ARCHIVE_FILE:-$CUR_DIR}"
+                STATUS_MSG="$(msg orbit_saved "$KEY" "${ORBITS[$KEY]}")" ;;
+            "'")
+                STATUS_MSG="$(msg press_key)"; render; read_key
+                if [[ -n "${ORBITS[$KEY]:-}" ]]; then
+                    if is_archive "${ORBITS[$KEY]}"; then
+                        ARCHIVE_FILE="${ORBITS[$KEY]}"; ARCHIVE_PREFIX=""; CURSOR=0; load_entries
+                    else go_to "${ORBITS[$KEY]}"; fi
+                else STATUS_MSG="$(msg orbit_missing "$KEY")"; fi ;;
+            y) op_copy_move copy ;;
+            x) op_copy_move move ;;
+            d) op_trash_delete trash ;;
+            D) op_trash_delete delete ;;
+            z) op_compress ;;
+            e) op_extract ;;
+            t)
+                if (( ${#E_PATH[@]} > 0 )) && is_archive "${E_PATH[CURSOR]}"; then
+                    if archive_test "${E_PATH[CURSOR]}"; then
+                        STATUS_MSG="$(msg archive_ok "${E_NAME[CURSOR]}")"
+                    else STATUS_MSG="$(msg archive_bad "${E_NAME[CURSOR]}")"; fi
+                fi ;;
+            r)
+                if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" ]]; then
+                    prompt_line "$(msg name_prompt)"
+                    if [[ -n "$REPLY" ]]; then
+                        mv -i -- "${E_PATH[CURSOR]}" "$CUR_DIR/$REPLY" && load_entries
+                        STATUS_MSG="$(msg done)"
+                    fi
+                fi ;;
+            n)
+                prompt_line "$(msg name_prompt)"
+                [[ -n "$REPLY" ]] && { : >| "$CUR_DIR/$REPLY"; load_entries; } ;;
+            N)
+                prompt_line "$(msg name_prompt)"
+                [[ -n "$REPLY" ]] && { mkdir -p -- "$CUR_DIR/$REPLY"; load_entries; } ;;
+            u)
+                if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" ]]; then
+                    cp -a -- "${E_PATH[CURSOR]}" "${E_PATH[CURSOR]}.copy" && load_entries
+                    STATUS_MSG="$(msg done)"
+                fi ;;
+            L)
+                if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" ]]; then
+                    prompt_line "$(msg name_prompt)"
+                    [[ -n "$REPLY" ]] && { ln -s -- "${E_PATH[CURSOR]}" "$CUR_DIR/$REPLY"; load_entries; }
+                fi ;;
+            C)
+                if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" ]]; then
+                    prompt_line "$(msg chmod_prompt)"
+                    [[ -n "$REPLY" ]] && chmod -- "$REPLY" "${E_PATH[CURSOR]}" 2>/dev/null \
+                        && STATUS_MSG="$(msg done)" || STATUS_MSG="$(msg failed chmod)"
+                fi ;;
+            E)
+                if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" ]]; then
+                    cleanup_terminal; "${EDITOR:-vi}" -- "${E_PATH[CURSOR]}"; enter_terminal; load_entries
+                fi ;;
+            o)
+                if (( ${#E_PATH[@]} > 0 )); then
+                    cleanup_terminal; xdg-open -- "${E_PATH[CURSOR]}" >/dev/null 2>&1 & enter_terminal
+                fi ;;
+            '!')
+                if (( ${#E_PATH[@]} > 0 )) && [[ -x "${E_PATH[CURSOR]}" ]]; then
+                    cleanup_terminal; "${E_PATH[CURSOR]}"
+                    read -rsn1 -p "" </dev/tty || true; enter_terminal
+                fi ;;
+            T)
+                cleanup_terminal
+                ( cd -- "$CUR_DIR" && "${SHELL:-bash}" )
+                enter_terminal; load_entries ;;
+            p) show_properties ;;
+            '#')
+                if (( ${#E_PATH[@]} > 0 )) && [[ -f "${E_PATH[CURSOR]}" ]]; then
+                    STATUS_MSG="$(msg checksum "$(sha256sum -- "${E_PATH[CURSOR]}" | awk '{print $1}')")"
+                fi ;;
+            '?') show_help_overlay ;;
+            mouse)
+                # click on a list row selects it
+                local rest="${MOUSE_SEQ#*;}" mx my
+                mx="${rest%%;*}"; my="${rest#*;}"; my="${my%[Mm]}"
+                if [[ "$mx" =~ ^[0-9]+$ && "$my" =~ ^[0-9]+$ ]]; then
+                    local row=$(( my - 3 + OFFSET ))
+                    (( row >= 0 && row < ${#E_NAME[@]} )) && CURSOR=$row
+                fi ;;
+        esac
+    done
+    cleanup_terminal
+    trap - EXIT WINCH
+}
+
+main() {
+    local start_dir="$PWD"
+    while (( $# > 0 )); do
+        case "$1" in
+            -h|--help) usage; return 0 ;;
+            --version) printf '%s %s\n' "$SCRIPT_NAME" "$VERSION"; return 0 ;;
+            -*) msg unknown_option "$SCRIPT_NAME" "$1" >&2; return 2 ;;
+            *) start_dir="$1" ;;
+        esac
+        shift
+    done
+    if [[ ! -d "$start_dir" ]]; then
+        msg not_a_dir "$SCRIPT_NAME" "$start_dir" >&2; return 2
+    fi
+    CUR_DIR="$(readlink -f -- "$start_dir")"
+    main_loop
+}
+
+# Run only when executed, not when sourced (tests source the functions).
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
