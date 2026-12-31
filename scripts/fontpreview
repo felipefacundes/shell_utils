@@ -24,6 +24,9 @@ cleanup() { [[ -d "${FONTPREVIEWTEMPDIR}" ]] && rm -rf "${FONTPREVIEWTEMPDIR}"; 
 trap cleanup INT EXIT
 
 VERSION=1.0
+SIZE_USER_SET="${SIZE:+1}"
+FZF_MARGIN_R_USER_SET="${FZF_MARGIN_R:+1}"
+FZF_MARGIN_H_USER_SET="${FZF_MARGIN_H:+1}"
 if [[ -n "$TERMUX_VERSION" ]]; then
 	FONT_SIZE="${FONT_SIZE:-16}"
 	SIZE="${SIZE:-600x300}"
@@ -72,10 +75,15 @@ done
 # YAFT is vt102 compatible, cannot respond to vt220 escape sequence.
 if [[ "$TERM" == yaft* ]]; then hassixel=yeah; fi
 
-if [[ -z "$hassixel" && -z "$LSIX_FORCE_SIXEL_SUPPORT" ]]; then
+SIXEL_MODE=0
+if [[ -n "$hassixel" || -n "$LSIX_FORCE_SIXEL_SUPPORT" ]]; then
+	SIXEL_MODE=1
+	MODE='sixel:-'
+else
 	cat <<-EOF >&2
 	Error: Your terminal does not report having sixel graphics support.
-			Falling back to viu for image display.
+			fzf will run without inline preview. The selected font will be
+			previewed with feh (or xdg-open) after selection.
 
 	Please use a sixel capable terminal, such as alacritty-sixel-git,
 	or contour, or wezterm, or xterm -ti vt340.
@@ -84,13 +92,72 @@ if [[ -z "$hassixel" && -z "$LSIX_FORCE_SIXEL_SUPPORT" ]]; then
 
 		magick foo.jpg -geometry 800x480  sixel:-
 	EOF
-	command -v feh >/dev/null && MODE='jpg:- | feh -'
-	! command -v feh >/dev/null && MODE="$TEMP_FILE | xdg-open $TEMP_FILE"
-else
-	MODE='sixel:-'
 fi
 
 read -ra cmd <<< "$MODE"
+
+# Prepare the terminal only when Sixel is actually available.
+# Measures terminal rows/columns and computes preview margins and image size
+# so the Sixel image fits inside the fzf preview pane without being clipped.
+prepare_sixel_terminal() {
+	local cols lines
+	cols=$(tput cols 2>/dev/null)
+	lines=$(tput lines 2>/dev/null)
+	[[ "$cols" =~ ^[0-9]+$ && "$cols" -gt 0 ]] || cols="${COLUMNS:-80}"
+	[[ "$lines" =~ ^[0-9]+$ && "$lines" -gt 0 ]] || lines="${LINES:-24}"
+	[[ "$cols" =~ ^[0-9]+$ && "$cols" -gt 0 ]] || cols=80
+	[[ "$lines" =~ ^[0-9]+$ && "$lines" -gt 0 ]] || lines=24
+
+	# Cell size in pixels (CSI 16 t -> CSI 6 ; height ; width t).
+	# Fall back to a conservative estimate when the terminal does not reply.
+	local cell_w=8 cell_h=16
+	if [[ -t 0 && -t 1 ]]; then
+		local response height width
+		IFS= read -r -s -t 0.25 -d 't' -p $'\e[16t' response >&2
+		response=${response#*6;}
+		if [[ "$response" == *";"* ]]; then
+			height=${response%%;*}
+			width=${response#*;}
+			height=${height//[^0-9]/}
+			width=${width//[^0-9]/}
+			if [[ -n "$height" && -n "$width" && "$height" -ge 4 && "$height" -le 200 && "$width" -ge 2 && "$width" -le 200 ]]; then
+				cell_h=$height
+				cell_w=$width
+			fi
+		fi
+	fi
+
+	# Dynamic fzf margins based on the current terminal geometry.
+	if [[ -z "$FZF_MARGIN_R_USER_SET" ]]; then
+		local list_cols=$(( cols / 4 ))
+		(( list_cols < 16 )) && list_cols=16
+		(( list_cols > cols - 20 )) && list_cols=$(( cols - 20 ))
+		(( list_cols < 1 )) && list_cols=1
+		local preview_cols=$(( cols - list_cols ))
+		FZF_MARGIN_R=$(( preview_cols * 100 / cols ))
+		(( FZF_MARGIN_R < 1 )) && FZF_MARGIN_R=1
+		(( FZF_MARGIN_R > 99 )) && FZF_MARGIN_R=99
+	fi
+	if [[ -z "$FZF_MARGIN_H_USER_SET" ]]; then
+		local fzf_lines=$(( lines - 2 ))
+		(( fzf_lines < 5 )) && fzf_lines=$lines
+		(( fzf_lines < 1 )) && fzf_lines=1
+		FZF_MARGIN_H=$(( fzf_lines * 100 / lines ))
+		(( FZF_MARGIN_H < 1 )) && FZF_MARGIN_H=1
+		(( FZF_MARGIN_H > 100 )) && FZF_MARGIN_H=100
+	fi
+
+	# Dynamic preview image size fitted to the inner area of the fzf preview pane.
+	if [[ -z "$SIZE_USER_SET" ]]; then
+		local fzf_height=$(( lines * FZF_MARGIN_H / 100 ))
+		local pane_cols=$(( cols * FZF_MARGIN_R / 100 ))
+		(( pane_cols > 2 )) && pane_cols=$(( pane_cols - 2 ))
+		(( fzf_height > 2 )) && fzf_height=$(( fzf_height - 2 ))
+		(( pane_cols < 1 )) && pane_cols=1
+		(( fzf_height < 1 )) && fzf_height=1
+		SIZE="$(( pane_cols * cell_w ))x$(( fzf_height * cell_h ))"
+	fi
+}
 
 setup_clipboard() {
     # Termux (Android)
@@ -145,6 +212,18 @@ setup_clipboard() {
             }
         fi
     fi
+}
+
+show_fallback_preview() {
+	local font="$1"
+	magick -size "$SIZE" -background "$BG_COLOR" -fill "$FG_COLOR" -font "$font" \
+		-pointsize "$FONT_SIZE" label:"$PREVIEW_TEXT" -geometry "$SIZE" "$TEMP_FILE" || return
+
+	if command -v feh >/dev/null 2>&1; then
+		feh -q "$TEMP_FILE"
+	elif command -v xdg-open >/dev/null 2>&1; then
+		xdg-open "$TEMP_FILE" >/dev/null 2>&1
+	fi
 }
 
 show_requirements() {
@@ -247,14 +326,17 @@ while [[ $# -gt 0 ]]; do
         -s|--size)
 			shift
             SIZE="$1"
+            SIZE_USER_SET=1
             ;;
 		-mr|--margin-right)
 			shift
 			FZF_MARGIN_R="$1"
+			FZF_MARGIN_R_USER_SET=1
 			;;
 		-mh|--margin-height)
 			shift
 			FZF_MARGIN_H="$1"
+			FZF_MARGIN_H_USER_SET=1
 			;;
         -h|--help)
             show_help
@@ -328,20 +410,33 @@ if [[ -n "$output_file" ]]; then
 		-pointsize "$FONT_SIZE" label:"$PREVIEW_TEXT" -geometry "$SIZE" "$output_file"
 	exit 0
 elif [[ -z "$output_file" ]]; then
-	# Use fzf for interactive selection with Sixel preview
-	selected_font=$(echo "$font_list" | fzf \
-		--prompt="🔍 Select a font: " \
-		--preview="echo '{}' | tee \"$FONTPREVIEWTEMPDIR\"/fontpreview_current; magick -size \"$SIZE\" -background \"$BG_COLOR\" -fill \"$FG_COLOR\" -font '{}' \
-		-pointsize \"$FONT_SIZE\" label:\"$PREVIEW_TEXT\" -geometry \"$SIZE\" ${cmd[*]}" \
-		--bind "ctrl-z:execute(bash \"$SCRIPT_PATH\" --copy-to-clipboad '{}')" \
-		--preview-window="right:${FZF_MARGIN_R}%:wrap" \
-		--height="${FZF_MARGIN_H}"%)
-		
+	if (( SIXEL_MODE )); then
+		prepare_sixel_terminal
+
+		# Use fzf for interactive selection with inline Sixel preview
+		selected_font=$(echo "$font_list" | fzf \
+			--prompt="🔍 Select a font: " \
+			--preview="echo '{}' > \"$FONTPREVIEWTEMPDIR\"/fontpreview_current; magick -size \"$SIZE\" -background \"$BG_COLOR\" -fill \"$FG_COLOR\" -font '{}' \
+			-pointsize \"$FONT_SIZE\" label:\"$PREVIEW_TEXT\" -geometry \"$SIZE\" ${cmd[*]}" \
+			--bind "ctrl-z:execute(bash \"$SCRIPT_PATH\" --copy-to-clipboad '{}')" \
+			--preview-window="right:${FZF_MARGIN_R}%:wrap" \
+			--height="${FZF_MARGIN_H}"%)
+	else
+		# Without Sixel, do not use fzf's preview mode to avoid unusable preview output.
+		selected_font=$(echo "$font_list" | fzf \
+			--prompt="🔍 Select a font: " \
+			--bind "ctrl-z:execute(bash \"$SCRIPT_PATH\" --copy-to-clipboad '{}')" \
+			--height="${FZF_MARGIN_H}"%)
+	fi
+
 	# If a font was selected, show confirmation
 	if [[ -n "$selected_font" ]]; then
 		echo "✅ Selected font: $selected_font"
 		setup_clipboard
 		clipboard_copy "$selected_font"
+		if (( ! SIXEL_MODE )); then
+			show_fallback_preview "$selected_font"
+		fi
 	else
 		echo "🚫 No font selected."
 	fi

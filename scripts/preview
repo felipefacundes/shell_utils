@@ -1270,45 +1270,182 @@ autodetect_color() {
     fi
 }
 
+# Detect Sixel support and cell size in pixels (CSI 16 t -> CSI 6 ; height ; width t).
+# Only image previews use this; the rest of the UI works with any terminal.
+detect_sixel_support() {
+    SIXEL_SUPPORTED=0
+    TERM_CELL_W=8
+    TERM_CELL_H=16
+
+    if [[ -n "${LSIX_FORCE_SIXEL_SUPPORT:-}" || -n "${PREVIEW_FORCE_SIXEL:-}" ]]; then
+        SIXEL_SUPPORTED=1
+    fi
+
+    if [[ -t 0 && -t 1 ]]; then
+        local -a reply
+        local code
+        if (( ! SIXEL_SUPPORTED )); then
+            IFS=";?c" read -ra reply -s -t 0.3 -d "c" -p $'\e[c' >&2
+            for code in "${reply[@]}"; do
+                if [[ "$code" == "4" ]]; then
+                    SIXEL_SUPPORTED=1
+                    break
+                fi
+            done
+        fi
+
+        # YAFT is vt102 compatible, cannot respond to vt220 escape sequence.
+        if [[ "$TERM" == yaft* ]]; then SIXEL_SUPPORTED=1; fi
+
+        if (( SIXEL_SUPPORTED )) || [[ "${PREVIEW_IMG:-}" == "1" ]]; then
+            local response height width
+            IFS= read -r -s -t 0.25 -d 't' -p $'\e[16t' response >&2
+            response=${response#*6;}
+            if [[ "$response" == *";"* ]]; then
+                height=${response%%;*}
+                width=${response#*;}
+                height=${height//[^0-9]/}
+                width=${width//[^0-9]/}
+                if [[ -n "$height" && -n "$width" && "$height" -ge 4 && "$height" -le 200 && "$width" -ge 2 && "$width" -le 200 ]]; then
+                    TERM_CELL_H=$height
+                    TERM_CELL_W=$width
+                fi
+            fi
+        fi
+    fi
+}
+
+# Sixel is used only when the terminal reports support, or when the user
+# explicitly selects image preview option 1 (which keeps the old behavior).
+use_sixel_preview() {
+    [[ -z "${PREVIEW_IMG:-}" || "${PREVIEW_IMG}" == "1" ]] || return 1
+    (( SIXEL_SUPPORTED )) || [[ "${PREVIEW_IMG:-}" == "1" ]]
+}
+
+# Available rows/columns for the image inside the current preview area.
+preview_available_cells() {
+    local cols="${COLUMNS:-0}" rows="${LINES:-0}"
+    [[ "$cols" =~ ^[0-9]+$ && "$cols" -gt 0 ]] || cols=80
+    [[ "$rows" =~ ^[0-9]+$ && "$rows" -gt 0 ]] || rows=24
+
+    local avail_rows avail_cols
+    if (( ${preview_mode:-0} == 1 )); then
+        # List + delimiter + "File:" header + blank line + status lines.
+        avail_rows=$(( rows - ${max_items:-9} - 5 ))
+    else
+        # Full-screen info mode.
+        avail_rows=$(( rows - 4 ))
+    fi
+    (( avail_rows < 1 )) && avail_rows=1
+    avail_cols=$(( cols - 1 ))
+    (( avail_cols < 1 )) && avail_cols=1
+    PREVIEW_AVAIL_ROWS=$avail_rows
+    PREVIEW_AVAIL_COLS=$avail_cols
+}
+
+# Compute image dimensions from the current terminal geometry.
+# Explicit PREVIEW_* settings keep priority; otherwise sizes adapt dynamically.
+compute_preview_image_geometry() {
+    preview_available_cells
+    local cell_w="${TERM_CELL_W:-8}"
+    local cell_h="${TERM_CELL_H:-16}"
+    local full_px_w=$(( PREVIEW_AVAIL_COLS * cell_w ))
+    local full_px_h=$(( PREVIEW_AVAIL_ROWS * cell_h ))
+    local thumb_cols=$(( PREVIEW_AVAIL_COLS * 55 / 100 ))
+    local thumb_rows=$(( PREVIEW_AVAIL_ROWS / 2 ))
+    (( thumb_cols < 1 )) && thumb_cols=1
+    (( thumb_rows < 1 )) && thumb_rows=1
+    local thumb_px_w=$(( thumb_cols * cell_w ))
+    local thumb_px_h=$(( thumb_rows * cell_h ))
+
+    SIXEL_RESIZE_SUFFIX=""
+    THUMB_SIXEL_RESIZE_SUFFIX=""
+    if [[ -n "${PREVIEW_SIXEL_W:-}" || -n "${PREVIEW_SIXEL_H:-}" ]]; then
+        SIXEL_W=${PREVIEW_SIXEL_W:-540}
+        SIXEL_H=${PREVIEW_SIXEL_H:-420}
+        SIXEL_RESIZE_SUFFIX="!"
+    else
+        SIXEL_W=$full_px_w
+        SIXEL_H=$full_px_h
+    fi
+    if [[ -n "${PREVIEW_THUMB_SIXEL_W:-}" || -n "${PREVIEW_THUMB_SIXEL_H:-}" ]]; then
+        THUMB_SIXEL_W=${PREVIEW_THUMB_SIXEL_W:-300}
+        THUMB_SIXEL_H=${PREVIEW_THUMB_SIXEL_H:-200}
+        THUMB_SIXEL_RESIZE_SUFFIX="!"
+    else
+        THUMB_SIXEL_W=$thumb_px_w
+        THUMB_SIXEL_H=$thumb_px_h
+    fi
+    if [[ -n "${PREVIEW_VIU_W:-}" || -n "${PREVIEW_VIU_H:-}" ]]; then
+        VIU_W=${PREVIEW_VIU_W:-90}
+        VIU_H=${PREVIEW_VIU_H:-35}
+    else
+        VIU_W=$PREVIEW_AVAIL_COLS
+        VIU_H=$PREVIEW_AVAIL_ROWS
+    fi
+    if [[ -n "${PREVIEW_THUMB_VIU_W:-}" || -n "${PREVIEW_THUMB_VIU_H:-}" ]]; then
+        THUMB_VIU_W=${PREVIEW_THUMB_VIU_W:-50}
+        THUMB_VIU_H=${PREVIEW_THUMB_VIU_H:-16}
+    else
+        THUMB_VIU_W=$thumb_cols
+        THUMB_VIU_H=$thumb_rows
+    fi
+    if [[ -n "${PREVIEW_CATIMG_W:-}" ]]; then
+        CATIMG_W=$PREVIEW_CATIMG_W
+    else
+        CATIMG_W=$PREVIEW_AVAIL_COLS
+    fi
+    if [[ -n "${PREVIEW_THUMB_CATIMG_W:-}" ]]; then
+        THUMB_CATIMG_W=$PREVIEW_THUMB_CATIMG_W
+    else
+        THUMB_CATIMG_W=$thumb_cols
+    fi
+    if [[ -n "${PREVIEW_CHAFA_S:-}" ]]; then
+        CHAFA_S=$PREVIEW_CHAFA_S
+    else
+        CHAFA_S="${PREVIEW_AVAIL_COLS}x${PREVIEW_AVAIL_ROWS}"
+    fi
+    if [[ -n "${PREVIEW_THUMB_CHAFA_S:-}" ]]; then
+        THUMB_CHAFA_S=$PREVIEW_THUMB_CHAFA_S
+    else
+        THUMB_CHAFA_S="${thumb_cols}x${thumb_rows}"
+    fi
+}
+
 imgview() {
     local file="$1"
     local thumbnail="$2"
-	local sixel_size="${PREVIEW_SIXEL_W:-540}x${PREVIEW_SIXEL_H:-420}!"
-	local sixel_thumb_size="${PREVIEW_THUMB_SIXEL_W:-300}x${PREVIEW_THUMB_SIXEL_H:-200}!"
-    
+    compute_preview_image_geometry
+    local sixel_size="${SIXEL_W}x${SIXEL_H}${SIXEL_RESIZE_SUFFIX:-}"
+    local sixel_thumb_size="${THUMB_SIXEL_W}x${THUMB_SIXEL_H}${THUMB_SIXEL_RESIZE_SUFFIX:-}"
+
     [[ "$thumbnail" =~ ^-?[0-9]+$ ]] && {
 		{ [[ ${XDG_SESSION_TYPE,,} == tty ]] && cmd_check idump idump && cmd_check magick imagemagick &&
 		magick -quiet -- "${file}" -auto-orient -resize "${sixel_thumb_size}" jpg:- 2>/dev/null | idump -f 2>/dev/null && return 0; } ||
-		{ [[ -z "$TERMUX_VERSION" ]] && [[ -z "$XTERM_VERSION" ]] && [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 1 ]] && cmd_check magick imagemagick &&
+		{ use_sixel_preview && cmd_check magick imagemagick &&
 		magick -quiet -- "${file}" -auto-orient -resize "${sixel_thumb_size}" -colors "$numcolors" sixel:- 2>/dev/null && return 0; } ||
-        { [[ -z "$TERMUX_VERSION" ]] && [[ -z "$XTERM_VERSION" ]] && [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 1 ]] && cmd_check img2sixel libsixel && 
-        img2sixel -w "${PREVIEW_THUMB_SIXEL_W:-300}" -h "${PREVIEW_THUMB_SIXEL_H:-200}" "${file}" 2>/dev/null && return 0; } ||
+        { use_sixel_preview && cmd_check img2sixel libsixel &&
+        img2sixel -w "${THUMB_SIXEL_W}" -h "${THUMB_SIXEL_H}" "${file}" 2>/dev/null && return 0; } ||
         { [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 2 ]] && cmd_check viu viu &&
-        viu -w "${PREVIEW_THUMB_VIU_W:-50}" -h "${PREVIEW_THUMB_VIU_H:-16}" "${file}" 2>/dev/null && return 0; } ||
+        viu -w "${THUMB_VIU_W}" -h "${THUMB_VIU_H}" "${file}" 2>/dev/null && return 0; } ||
         { [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 3 ]] && cmd_check catimg catimg &&
-        catimg -w "${PREVIEW_THUMB_CATIMG_W:-60}" "${file}" 2>/dev/null && return 0; } ||
+        catimg -w "${THUMB_CATIMG_W}" "${file}" 2>/dev/null && return 0; } ||
         { [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 4 ]] && cmd_check chafa chafa &&
-        chafa -s "${PREVIEW_THUMB_CHAFA_S:-25}" "${file}" 2>/dev/null && return 0; }
+        chafa -s "${THUMB_CHAFA_S}" "${file}" 2>/dev/null && return 0; }
     }
     [[ -z "$thumbnail" ]] && {
 		{ [[ ${XDG_SESSION_TYPE,,} == tty ]] && cmd_check idump idump && cmd_check magick imagemagick &&
 		magick -quiet -- "${file}" -auto-orient -resize "${sixel_size}" jpg:- 2>/dev/null | idump -f 2>/dev/null && return 0; } ||
-		{ [[ -z "$TERMUX_VERSION" ]] && [[ -z "$XTERM_VERSION" ]] && [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 1 ]] && cmd_check magick imagemagick &&
+		{ use_sixel_preview && cmd_check magick imagemagick &&
 		magick -quiet -- "${file}" -auto-orient -resize "${sixel_size}" -colors "$numcolors" sixel:- 2>/dev/null && return 0; } ||
-        { [[ -z "$TERMUX_VERSION" ]] && [[ -z "$XTERM_VERSION" ]] && [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 1 ]] && cmd_check img2sixel libsixel &&
-        img2sixel -w "${PREVIEW_SIXEL_W:-540}" -h "${PREVIEW_SIXEL_H:-420}" "${file}" 2>/dev/null && return 0; } ||
-        { [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 2 ]] && [[ -n "$TERMUX_VERSION" ]] &&
-        cmd_check viu viu && viu -w "${PREVIEW_VIU_W:-63}" -h "${PREVIEW_VIU_H:-24}" "${file}" 2>/dev/null && return 0; } ||
+        { use_sixel_preview && cmd_check img2sixel libsixel &&
+        img2sixel -w "${SIXEL_W}" -h "${SIXEL_H}" "${file}" 2>/dev/null && return 0; } ||
         { [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 2 ]] && cmd_check viu viu &&
-        viu -w "${PREVIEW_VIU_W:-90}" -h "${PREVIEW_VIU_H:-35}" "${file}" 2>/dev/null && return 0; } ||
-        { [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 3 ]] && [[ -n "$TERMUX_VERSION" ]] &&
-        cmd_check catimg catimg && catimg -w "${PREVIEW_CATIMG_W:-33}" "${file}" 2>/dev/null && return 0; } ||
+        viu -w "${VIU_W}" -h "${VIU_H}" "${file}" 2>/dev/null && return 0; } ||
         { [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 3 ]] && cmd_check catimg catimg &&
-        catimg -w "${PREVIEW_CATIMG_W:-100}" "${file}" 2>/dev/null && return 0; } ||
-        { [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 4 ]] && [[ -n "$TERMUX_VERSION" ]] &&
-        cmd_check chafa chafa && chafa -s "${PREVIEW_CHAFA_S:-17}" "${file}" 2>/dev/null && return 0; } ||
+        catimg -w "${CATIMG_W}" "${file}" 2>/dev/null && return 0; } ||
         { [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 4 ]] && cmd_check chafa chafa &&
-        chafa -s "${PREVIEW_CHAFA_S:-50}" "${file}" 2>/dev/null && return 0; }
+        chafa -s "${CHAFA_S}" "${file}" 2>/dev/null && return 0; }
     }
     { _picinfo "$file" && return 0; } ||
     { cmd_check -msg && echo && any_file "$file" && return 1; }
@@ -1337,13 +1474,20 @@ img2info() {
     local file="$1"
     temp_file="${TMP_DIR}/temp_file.jpg"
     [[ -f "$temp_file" ]] && rm -f "$temp_file"
+    compute_preview_image_geometry
+    local preview_resize
+    if [[ -n "${RESOLUTION_USER_SET:-}" ]]; then
+        preview_resize="${RESOLUTION}!"
+    else
+        preview_resize="${SIXEL_W}x${SIXEL_H}"
+    fi
 
 	{ [[ ${XDG_SESSION_TYPE,,} == tty ]] && cmd_check idump idump && cmd_check magick imagemagick &&
-	magick -quiet -- "${file}[0]" -auto-orient -resize "${RESOLUTION}!" jpg:- 2>/dev/null | idump -f 2>/dev/null && return 0; } ||
-	{ [[ -z "$TERMUX_VERSION" ]] && [[ -z "$XTERM_VERSION" ]] && [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 1 ]] && cmd_check magick imagemagick &&
-	magick -quiet -- "${file}[0]" -auto-orient -resize "${RESOLUTION}!" -colors "$numcolors" sixel:- 2>/dev/null && return 0; } ||
+	magick -quiet -- "${file}[0]" -auto-orient -resize "${preview_resize}" jpg:- 2>/dev/null | idump -f 2>/dev/null && return 0; } ||
+	{ use_sixel_preview && cmd_check magick imagemagick &&
+	magick -quiet -- "${file}[0]" -auto-orient -resize "${preview_resize}" -colors "$numcolors" sixel:- 2>/dev/null && return 0; } ||
     { cmd_check magick imagemagick && ls "${TMP_DIR}" && 
-    magick -- "${file}[0]" -auto-orient -filter Box -resize "${RESOLUTION}!" -quality 85 "$temp_file" 2>/dev/null &&
+    magick -- "${file}[0]" -auto-orient -filter Box -resize "${preview_resize}" -quality 85 "$temp_file" 2>/dev/null &&
     [[ -f "$temp_file" ]] && imgview "$temp_file" && return 0; } ||
     { _picinfo "$file" && return 0; } ||
     { file "$file" | sed -n 's/.*:\s*\(.*\)/\1/p' && echo && cmd_check -msg && return 1; }
@@ -1396,6 +1540,13 @@ pdfview() {
     local file="$1"
     temp_file="${TMP_DIR}/temp_file.jpg"
     [[ -f "$temp_file" ]] && rm -f "$temp_file"
+    compute_preview_image_geometry
+    local preview_resize
+    if [[ -n "${RESOLUTION_USER_SET:-}" ]]; then
+        preview_resize="${RESOLUTION}!"
+    else
+        preview_resize="${SIXEL_W}x${SIXEL_H}"
+    fi
 
     { cmd_check pdftotext poppler && 
     pdf_lines=$(pdftotext -l 1 -nopgbrk -q -- "${file}" - | wc -l) &&
@@ -1405,11 +1556,11 @@ pdfview() {
     { cmd_check mutool mupdf && mutool draw -F txt -i -- "${file}" 1-10 | \
     fmt -w "${width}" | head -n "${sizeline}" && return 0; } ||
 	{ [[ ${XDG_SESSION_TYPE,,} == tty ]] && cmd_check idump idump && cmd_check magick imagemagick &&
-	magick -quiet -- "${file}[0]" -auto-orient -resize "${RESOLUTION}!" jpg:- 2>/dev/null | idump -f 2>/dev/null && return 0; } ||
-	{ [[ -z "$TERMUX_VERSION" ]] && [[ -z "$XTERM_VERSION" ]] && [[ -z "$PREVIEW_IMG" || "$PREVIEW_IMG" == 1 ]] && cmd_check magick imagemagick &&
-	magick -quiet -- "${file}[0]" -auto-orient -resize "${RESOLUTION}!" -colors "$numcolors" sixel:- 2>/dev/null && return 0; } ||
+	magick -quiet -- "${file}[0]" -auto-orient -resize "${preview_resize}" jpg:- 2>/dev/null | idump -f 2>/dev/null && return 0; } ||
+	{ use_sixel_preview && cmd_check magick imagemagick &&
+	magick -quiet -- "${file}[0]" -auto-orient -resize "${preview_resize}" -colors "$numcolors" sixel:- 2>/dev/null && return 0; } ||
     { cmd_check magick imagemagick && 
-    magick -quiet -- "${file}[0]" -auto-orient -filter Box -resize "${RESOLUTION}!" -quality 85 "$temp_file" 2>/dev/null &&
+    magick -quiet -- "${file}[0]" -auto-orient -filter Box -resize "${preview_resize}" -quality 85 "$temp_file" 2>/dev/null &&
     [[ -f "$temp_file" ]] && imgview "$temp_file" && return 0; } ||
     { cmd_check pdfinfo poppler && pdfinfo "$file" && return 0; } ||
     { cmd_check exiftool perl-image-exiftool && file "$file" | sed -n 's/.*:\s*\(.*\)/\1/p' && echo &&
@@ -2831,7 +2982,9 @@ main() {
 
     # Read the user settings, if any, first of all
     setup_config
+    RESOLUTION_USER_SET="${RESOLUTION:+1}"
 	autodetect_color
+    detect_sixel_support
 
     RESOLUTION="${RESOLUTION:-854x480}"
     RESOLUTION="${RESOLUTION/X/x}"
