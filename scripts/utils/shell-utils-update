@@ -132,6 +132,10 @@ declare -A MESSAGES=(
     [pt.post_hook_failed]="shell-utils-update: post_update.sh falhou\n"
     [es.post_hook_failed]="shell-utils-update: post_update.sh falló\n"
 
+    [en.local_diverged]="shell_utils core diverged from upstream: %s changed/deleted, %s new file(s); --update restores purity (backups first)\n"
+    [pt.local_diverged]="shell_utils: core divergiu do upstream: %s alterado(s)/deletado(s), %s arquivo(s) novo(s); --update restaura a pureza (backup antes)\n"
+    [es.local_diverged]="shell_utils: el core divergió del upstream: %s cambiado(s)/eliminado(s), %s archivo(s) nuevo(s); --update restaura la pureza (copia antes)\n"
+
     [en.lock_busy]="shell-utils-update: another update is already running; skipping\n"
     [pt.lock_busy]="shell-utils-update: outra atualização já está em andamento; pulando\n"
     [es.lock_busy]="shell-utils-update: otra actualización ya está en curso; omitiendo\n"
@@ -318,7 +322,21 @@ if [[ "$local_head" != "$remote_head" ]]; then
 fi
 
 if [[ "$mode" == "check" ]]; then
+    # Report local divergence too, not only upstream distance: a
+    # changed or deleted tracked file, or a new untracked/ignored
+    # file, means the core is not pure even when up to date.
+    changed_count="$(git -C "$SHELL_UTILS_HOME" status --porcelain --untracked-files=no 2>/dev/null | wc -l)"
+    new_count="$({ git -C "$SHELL_UTILS_HOME" ls-files --others --exclude-standard; \
+                   git -C "$SHELL_UTILS_HOME" ls-files --others --ignored --exclude-standard; } 2>/dev/null | wc -l)"
+    changed_count="${changed_count//[[:space:]]/}"
+    new_count="${new_count//[[:space:]]/}"
+    diverged=0
+    if (( changed_count > 0 || new_count > 0 )); then
+        msg local_diverged "$changed_count" "$new_count"
+        diverged=1
+    fi
     if [[ "$local_head" == "$remote_head" ]]; then
+        (( diverged )) && exit 1
         msg up_to_date "${local_head:0:8}"
         exit 0
     fi
@@ -409,4 +427,3 @@ if git -C "$SHELL_UTILS_HOME" reset --hard --quiet "origin/$branch" && \
 fi
 msg update_failed >&2
 exit 1
-
