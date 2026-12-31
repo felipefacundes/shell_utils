@@ -364,13 +364,16 @@ fi
 if [[ "$auto_backup" == "1" && -s "$untracked_list" ]]; then
     untracked_tar="$BACKUP_DIR/pre-update-untracked-$timestamp.tar.gz"
     # --ignore-failed-read: a file may vanish mid-archive; still keep what
-    # we got. Archive paths relative to SHELL_UTILS_HOME so extraction is
-    # self-contained. --null -T reads the NUL-delimited list verbatim.
+    # we got. Archive paths relative to SHELL_UTILS_HOME, under a
+    # visible shell_utils/ root (no leading dot), so extracting the
+    # tarball shows the folder right away instead of scattering files.
+    # --null -T reads the NUL-delimited list verbatim.
     # --ignore-failed-read can make tar exit non-zero while still
     # producing a usable archive, so judge the result, not the exit
     # code — but size alone could bless a truncated file, so also
     # verify the archive reads back cleanly before wiping anything.
     tar -czf "$untracked_tar" -C "$SHELL_UTILS_HOME" \
+        --transform 's,^,shell_utils/,' \
         --ignore-failed-read --null -T "$untracked_list" 2>/dev/null || true
     if [[ -s "$untracked_tar" ]] && tar -tzf "$untracked_tar" >/dev/null 2>&1; then
         msg untracked_discarded "$untracked_tar"
@@ -406,3 +409,4 @@ if git -C "$SHELL_UTILS_HOME" reset --hard --quiet "origin/$branch" && \
 fi
 msg update_failed >&2
 exit 1
+
