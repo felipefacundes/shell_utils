@@ -849,6 +849,7 @@ _ghost_render_ghost() {
         local shown="${_ghost_suggestion:0:$(( cols - col + 1 ))}"
         # Arrows: identical drawn ghost never redraws.
         _ghost_bind_right accept
+        _ghost_bind_end accept
         [[ "$_ghost_drawn" == "$col|$shown" ]] && return 0
         _ghost_drawn="$col|$shown"
         _ghost_tty '\e[s\e[%dG\e[38;5;%sm%s\e[0m\e[K\e[u%s' "$col" "$_ghost_color" "$shown" "$sync"
@@ -856,6 +857,7 @@ _ghost_render_ghost() {
         # Nothing drawn and nothing to draw: arrows in the middle of
         # the line emit NOTHING (zsh POSTDISPLAY is simply empty).
         _ghost_bind_right native
+        _ghost_bind_end native
         [[ -z "$_ghost_drawn" ]] && return 0
         _ghost_drawn=""
         _ghost_tty '\e[s\e[%dG\e[K\e[u%s' "$col" "$sync"
@@ -948,6 +950,26 @@ _ghost_accept_all() {
         _ghost_bind_right native
     fi
     _ghost_render_ghost
+}
+
+# End key: ALWAYS goes to the end of the line. Only when already at
+# the end with a predicted ghost does it accept the suggestion --
+# navigating left after completing and pressing End must jump to the
+# final position, never step one char like Right.
+_ghost_end_mode=""
+_ghost_bind_end() { # accept|native -- native end-of-line never redraws
+    [[ "$_ghost_end_mode" == "$1" ]] && return 0
+    _ghost_end_mode="$1"
+    if [[ "$1" == accept ]]; then bind -x '"\e[F": _ghost_end'
+    else bind '"\e[F": end-of-line'; fi
+}
+_ghost_end() {
+    if [[ $READLINE_POINT -lt ${#READLINE_LINE} ]]; then
+        READLINE_POINT=${#READLINE_LINE}
+        _ghost_render_ghost
+        return 0
+    fi
+    _ghost_accept_all
 }
 
 # Left arrow: move left and hide the ghost (it only exists at the end of the line)
@@ -1189,7 +1211,7 @@ _ghost_setup_ghost_binds() {
     # Accept-all moves to End, where one redisplay is expected.
     _ghost_right_mode=""; _ghost_bind_right native         # Right arrow (dynamic)
     bind '"\e[D": backward-char'                          # Left arrow
-    bind -x '"\e[F": _ghost_accept_all'                   # End: accepts entire ghost
+    _ghost_end_mode=""; _ghost_bind_end native             # End: dynamic, native unless ghost predicted
     bind -x '"\e[1;2C": _ghost_accept_word'               # Shift+Right: completes 1 word
     bind -x '"\e[1;2D": _ghost_backward_kill_word_ghost'  # Shift+Left: deletes 1 word
     bind -x '"\ew": _ghost_accept_word'                   # Alt+W: completes 1 word
