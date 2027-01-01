@@ -35,6 +35,38 @@ _fzf_complete_expand() {
     printf '%s' "$word"
 }
 
+
+# Merge the text AFTER the cursor with the selected completion, zsh-style:
+# "~/.sh|_utils/scripts" + select "~/.shell_utils" must become
+# "~/.shell_utils/scripts/|", not "~/.shell_utils/_utils/scripts".
+# Tries dropping a growing prefix of the after-cursor word until the
+# merged path exists on disk; falls back to dropping up to the first
+# "/" when the selection is a directory. Sets MERGED_WORD/MERGED_REST.
+_fzf_merge_suffix() { # selected after_cursor
+    local selected="$1" after="$2"
+    MERGED_WORD="$selected"; MERGED_REST="$after"
+    [[ "$selected" == */* || "$selected" == ~* ]] || return 0
+    local after_word="${after%% *}" rest=""
+    [[ "$after" == *" "* ]] && rest=" ${after#* }"
+    [[ -n "$after_word" ]] || return 0
+    local sel_clean="${selected//\\/}" i merged expanded
+    for (( i=0; i<=${#after_word}; i++ )); do
+        merged="${sel_clean%/}${after_word:$i}"; [[ "${after_word:$i}" != /* && "$sel_clean" == */ ]] && merged="${sel_clean}${after_word:$i}"
+        expanded="$(_fzf_complete_expand "$merged")"
+        if [[ -e "$expanded" ]]; then
+            [[ -d "$expanded" && "$merged" != */ ]] && merged="$merged/"
+            MERGED_WORD="$merged"; MERGED_REST="$rest"; return 0
+        fi
+    done
+    # No existing merge: if selection is a dir and after has a path
+    # tail, keep only the tail after the first slash (expected form).
+    local sel_expanded; sel_expanded="$(_fzf_complete_expand "$sel_clean")"
+    if [[ -d "$sel_expanded" && "$after_word" == */* ]]; then
+        local tail="${after_word#*/}"
+        MERGED_WORD="${sel_clean%/}/$tail"; MERGED_REST="$rest"
+    fi
+}
+
 if ! command -v fzf &>/dev/null; then
     return 0 2>/dev/null || exit 0
 fi
@@ -834,13 +866,14 @@ _fzf_complete_all() {
         final_selected="${selected//!/\\!}"
     fi
 
-    # Reconstruct the full READLINE_LINE with the selected item,
-    # preserving everything after the cursor.
+    # Reconstruct, merging text after the cursor zsh-style so an
+    # already-typed suffix is validated instead of duplicated.
+    _fzf_merge_suffix "$final_selected" "$after_cursor"
     if [[ -n "$prefix" ]]; then
-        READLINE_LINE="${prefix} ${final_selected}${after_cursor}"
-        READLINE_POINT=$((${#prefix} + 1 + ${#final_selected}))
+        READLINE_LINE="${prefix} ${MERGED_WORD}${MERGED_REST}"
+        READLINE_POINT=$((${#prefix} + 1 + ${#MERGED_WORD}))
     else
-        READLINE_LINE="${final_selected}${after_cursor}"
-        READLINE_POINT=${#final_selected}
+        READLINE_LINE="${MERGED_WORD}${MERGED_REST}"
+        READLINE_POINT=${#MERGED_WORD}
     fi
 }
