@@ -308,12 +308,13 @@ _fzf_complete_all() {
                 selected="$selected/"
             fi
 
+            _fzf_merge_suffix "$selected" "$after_cursor"
             if [[ -n "$prefix" ]]; then
-                READLINE_LINE="${prefix} ${selected}${after_cursor}"
-                READLINE_POINT=$((${#prefix} + 1 + ${#selected}))
+                READLINE_LINE="${prefix} ${MERGED_WORD}${MERGED_REST}"
+                READLINE_POINT=$((${#prefix} + 1 + ${#MERGED_WORD}))
             else
-                READLINE_LINE="${selected}${after_cursor}"
-                READLINE_POINT=${#selected}
+                READLINE_LINE="${MERGED_WORD}${MERGED_REST}"
+                READLINE_POINT=${#MERGED_WORD}
             fi
             return 0
         fi
@@ -782,6 +783,27 @@ _fzf_complete_all() {
 
     [[ -z "$candidates" ]] && return 1
 
+    # zsh parity: his zshrc sets file-sort modification reverse, so
+    # newest files come first in the menu. Sort path candidates by
+    # mtime descending (non-path candidates keep their order after).
+    if [[ "$candidates" == */* ]]; then
+        local _sorted="" _rest="" _cand _exp _mt
+        while IFS= read -r _cand; do
+            [[ -z "$_cand" ]] && continue
+            _exp="$(_fzf_complete_expand "$_cand")"
+            if [[ -e "$_exp" ]]; then
+                _mt="$(stat -c %Y -- "$_exp" 2>/dev/null || printf 0)"
+                _sorted+="${_mt}"$'\t'"${_cand}"$'\n'
+            else
+                _rest+="${_cand}"$'\n'
+            fi
+        done <<< "$candidates"
+        if [[ -n "$_sorted" ]]; then
+            candidates="$(printf '%s' "$_sorted" | sort -t$'\t' -k1,1nr | cut -f2-)"
+            [[ -n "$_rest" ]] && candidates+=$'\n'"${_rest%$'\n'}"
+        fi
+    fi
+
     # ---- Escape/format candidates for fzf ----
     # Uses here-string to avoid printf/pipe issues that can lose candidates
     # or add trailing spaces.
@@ -834,7 +856,7 @@ _fzf_complete_all() {
     # --select-1 --exit-0: auto-select if only one match, exit silently if none.
     selected=$(printf '%s\n' "$escaped_candidates" |
         FZF_DEFAULT_OPTS="--height 40% --reverse --bind=ctrl-z:ignore ${FZF_DEFAULT_OPTS-}" \
-        fzf $fzf_extra_opts --query "$fzf_query" --select-1 --exit-0)
+        fzf $fzf_extra_opts --tiebreak=index --query "$fzf_query" --select-1 --exit-0)
 
     [[ -z "$selected" ]] && return 0
 

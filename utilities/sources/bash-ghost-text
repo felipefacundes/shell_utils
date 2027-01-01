@@ -6,7 +6,9 @@
 #
 # Keys (ghost mode):
 #   Ctrl+G            toggle ghost mode on/off (everything is enabled/disabled together)
-#   Right             accept the whole suggestion (or move right when not at end of line)
+#   Right             accept ghost when predicted; native movement otherwise
+#   Left              native cursor movement, never redraws
+#   End               accept the entire suggestion (arrows are native, no flicker)
 #   Alt+W / Shift+Right   accept one word of the suggestion
 #   Alt+X             accept one "phrase" (up to the next space)
 #   Space             insert space (validates the command when the first word ends)
@@ -745,13 +747,26 @@ _ghost_get_suggestion() {
         fi
     fi
 
-    # 1. History
-    for line in "${_ghost_history_data[@]}"; do
-        if [[ "$line" == "$search_prefix"* && "$line" != "$search_prefix" ]]; then
+    # 1. History, match_prev_cmd strategy (ported from
+    # zsh-autosuggestions): prefer the entry that previously followed
+    # the last executed command; fall back to most recent match.
+    # _ghost_history_data is newest-first, so the predecessor in time
+    # of entry i is entry i+1, and the last executed command is [0].
+    local _hi _prev_cmd="${_ghost_history_data[0]:-}" _first_match=""
+    # all history, like the original: early prefixes match deep entries
+    for (( _hi=0; _hi<${#_ghost_history_data[@]}; _hi++ )); do
+        line="${_ghost_history_data[_hi]}"
+        [[ "$line" == "$search_prefix"* && "$line" != "$search_prefix" ]] || continue
+        [[ -z "$_first_match" ]] && _first_match="$line"
+        if [[ -n "$_prev_cmd" && "${_ghost_history_data[_hi+1]:-}" == "$_prev_cmd" ]]; then
             _ghost_suggestion="${line#"$search_prefix"}"
             return
         fi
     done
+    if [[ -n "$_first_match" ]]; then
+        _ghost_suggestion="${_first_match#"$search_prefix"}"
+        return
+    fi
 
     # 2. PATH commands
     for cmd in "${_ghost_cmd_cache[@]}"; do
@@ -792,13 +807,22 @@ _ghost_get_suggestion() {
 
 # Erase whatever is drawn after the end of the current line text
 _ghost_clear_ghost() {
+    _ghost_last_render=""; _ghost_drawn=""
     local cols="${COLUMNS:-0}"
     (( cols > 0 )) || cols=80
     local col=$(( (_ghost_prompt_len + _ghost_prompt_len_adjust + ${#READLINE_LINE}) % cols + 1 ))
     _ghost_tty '\e[s\e[%dG\e[K\e[u' "$col"
 }
 
+_ghost_last_render=""
+_ghost_drawn=""
 _ghost_render_ghost() {
+    # Responsiveness: identical line+point+suggestion state never redraws.
+    local _render_key="${READLINE_LINE}|${READLINE_POINT}|${_ghost_lock_first_level}|${COLUMNS:-0}"
+    if [[ "$_render_key" == "$_ghost_last_render" && -n "$_ghost_suggestion" ]]; then
+        return 0
+    fi
+    _ghost_last_render="$_render_key"
     # A cleared line always starts again from the first level
     [[ -z "$READLINE_LINE" ]] && _ghost_lock_first_level=true
 
@@ -823,8 +847,17 @@ _ghost_render_ghost() {
     if [[ -n "$_ghost_suggestion" ]]; then
         # Never let the ghost wrap onto the next row
         local shown="${_ghost_suggestion:0:$(( cols - col + 1 ))}"
+        # Arrows: identical drawn ghost never redraws.
+        _ghost_bind_right accept
+        [[ "$_ghost_drawn" == "$col|$shown" ]] && return 0
+        _ghost_drawn="$col|$shown"
         _ghost_tty '\e[s\e[%dG\e[38;5;%sm%s\e[0m\e[K\e[u%s' "$col" "$_ghost_color" "$shown" "$sync"
     else
+        # Nothing drawn and nothing to draw: arrows in the middle of
+        # the line emit NOTHING (zsh POSTDISPLAY is simply empty).
+        _ghost_bind_right native
+        [[ -z "$_ghost_drawn" ]] && return 0
+        _ghost_drawn=""
         _ghost_tty '\e[s\e[%dG\e[K\e[u%s' "$col" "$sync"
     fi
 }
@@ -888,10 +921,23 @@ _ghost_toggle_space_mode() {
     _ghost_save_space_mode
 }
 
+# Right arrow is DYNAMIC, like zsh: bind -x accept ONLY while a ghost
+# is predicted at end of line; native forward-char otherwise, so
+# moving through the line never redraws (readline redisplays after
+# every bind -x, native movement only moves the cursor).
+_ghost_right_mode=""
+_ghost_bind_right() { # accept|native
+    [[ "$_ghost_right_mode" == "$1" ]] && return 0
+    _ghost_right_mode="$1"
+    if [[ "$1" == accept ]]; then bind -x '"\e[C": _ghost_accept_all'
+    else bind '"\e[C": forward-char'; fi
+}
 # Right arrow: accepts entire ghost suggestion
 _ghost_accept_all() {
     if [[ $READLINE_POINT -lt ${#READLINE_LINE} ]]; then
         READLINE_POINT=$(( READLINE_POINT + 1 ))
+        _ghost_bind_right native
+        return 0
     elif [[ -n "$_ghost_suggestion" ]]; then
         READLINE_LINE+="$_ghost_suggestion"
         READLINE_POINT=${#READLINE_LINE}
@@ -899,6 +945,7 @@ _ghost_accept_all() {
         _ghost_lock_first_level=true
         # Validate the full line after accepting
         _ghost_validate_and_notify "$READLINE_LINE"
+        _ghost_bind_right native
     fi
     _ghost_render_ghost
 }
@@ -1134,8 +1181,15 @@ _ghost_setup_ghost_binds() {
     # Ghost mode control keys
     bind -x '"\e[3;5~": _ghost_kill_word_ghost'           # Ctrl+Delete: forward kill word
     bind -x '"\e[3~": _ghost_delete_char'                 # Delete
-    bind -x '"\e[C": _ghost_accept_all'                   # Right arrow: accepts entire ghost
-    bind -x '"\e[D": _ghost_backward_char'                # Left arrow
+    # Arrows are NATIVE readline movement, never bind -x: readline
+    # redisplays the whole line after every bind -x function, which
+    # is the flicker. Native backward/forward-char only moves the
+    # cursor. The drawn ghost stays at the end of the line (correct
+    # when you return) and is cleared by the next edit render.
+    # Accept-all moves to End, where one redisplay is expected.
+    _ghost_right_mode=""; _ghost_bind_right native         # Right arrow (dynamic)
+    bind '"\e[D": backward-char'                          # Left arrow
+    bind -x '"\e[F": _ghost_accept_all'                   # End: accepts entire ghost
     bind -x '"\e[1;2C": _ghost_accept_word'               # Shift+Right: completes 1 word
     bind -x '"\e[1;2D": _ghost_backward_kill_word_ghost'  # Shift+Left: deletes 1 word
     bind -x '"\ew": _ghost_accept_word'                   # Alt+W: completes 1 word
@@ -1150,8 +1204,8 @@ _ghost_setup_ghost_binds() {
     bind '"\e.": forward-char'
 
     bind -x '"\C-u": READLINE_LINE=""; READLINE_POINT=0; _ghost_suggestion=""; _ghost_render_ghost'
-    bind -x '"\C-a": READLINE_POINT=0; _ghost_render_ghost'
-    bind -x '"\C-e": READLINE_POINT=${#READLINE_LINE}; _ghost_render_ghost'
+    bind '"\C-a": beginning-of-line'
+    bind '"\C-e": end-of-line'
     bind -x '"\C-l": clear; _ghost_render_ghost'
 
     # Enter: validate the command before execution (ghost mode only)
