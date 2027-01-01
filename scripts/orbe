@@ -155,6 +155,20 @@ declare -A MESSAGES=(
     [en.overwrite_confirm]="destination exists, overwrite? %s"
     [pt.overwrite_confirm]="destino existe, sobrescrever? %s"
     [es.overwrite_confirm]="el destino existe, ¿sobrescribir? %s"
+    [en.exists_refused]="already exists, nothing touched: %s"
+    [pt.exists_refused]="já existe, nada foi tocado: %s"
+    [es.exists_refused]="ya existe, no se tocó nada: %s"
+    [en.unsafe_name]="unsafe name refused: %s"
+    [pt.unsafe_name]="nome inseguro recusado: %s"
+    [es.unsafe_name]="nombre inseguro rechazado: %s"
+    [en.archive_readonly]="inside an archive: read-only, extract first"
+    [pt.archive_readonly]="dentro de compactado: somente leitura, extraia antes"
+    [es.archive_readonly]="dentro de un comprimido: solo lectura, extraiga primero"
+    [en.unsafe_archive]="archive with unsafe paths refused: %s"
+    [pt.unsafe_archive]="compactado com caminhos inseguros recusado: %s"
+    [es.unsafe_archive]="comprimido con rutas inseguras rechazado: %s"
+    [pt.overwrite_confirm]="destino existe, sobrescrever? %s"
+    [es.overwrite_confirm]="el destino existe, ¿sobrescribir? %s"
     [en.orbit_saved]="orbit '%s' saved: %s"
     [pt.orbit_saved]="órbita '%s' salva: %s"
     [es.orbit_saved]="órbita '%s' guardada: %s"
@@ -231,6 +245,16 @@ load_config() {
 
 # ── small utilities ─────────────────────────────────────────────────
 have() { command -v "$1" >/dev/null 2>&1; }
+# Only ever rm -rf a mktemp dir we created: pattern-checked, never /tmp.
+safe_rm_tmp() {
+    case "$1" in
+        "${TMPDIR:-/tmp}"/tmp.*) [[ -d "$1" && ! -L "$1" ]] && rm -rf -- "$1" ;;
+        *) return 1 ;;
+    esac
+}
+valid_name() { # single path component, no traversal
+    [[ -n "$1" && "$1" != */* && "$1" != "." && "$1" != ".." ]]
+}
 human_size() {
     local bytes="${1:-0}"
     [[ "$bytes" =~ ^[0-9]+$ ]] || { printf '%s' "-"; return; }
@@ -318,7 +342,7 @@ compress_items() {
             (( rc == 0 )) && ( cd -- "$parent" && 7z a -bd -- "$out" "${names[@]}" >/dev/null ) || rc=1 ;;
         *) rc=1 ;;
     esac
-    [[ -n "$stage" ]] && rm -rf -- "$stage"
+    [[ -n "$stage" ]] && safe_rm_tmp "$stage"
     return "$rc"
 }
 
@@ -342,6 +366,13 @@ archive_list() {
 extract_archive() {
     local file="$1" dest="$2" inner="${3:-}" kind
     kind="$(archive_kind "$file")"
+    # Zip-slip guard: refuse absolute or ../ entries before extracting.
+    local entry
+    while IFS= read -r entry; do
+        case "$entry" in
+            /*|../*|*/../*|*/..) msg unsafe_archive "$entry" >&2; return 1 ;;
+        esac
+    done < <(archive_list "$file" 2>/dev/null)
     mkdir -p -- "$dest" || return 1
     case "$kind" in
         zip)  have unzip || { msg missing_tool unzip >&2; return 1; }
@@ -382,7 +413,7 @@ archive_preview_file() {
     if extract_archive "$file" "$tmp" "$inner" >/dev/null 2>&1 && [[ -f "$tmp/$inner" ]]; then
         printf '%s' "$tmp/$inner"
     else
-        rm -rf -- "$tmp"; return 1
+        safe_rm_tmp "$tmp"; return 1
     fi
 }
 
@@ -564,7 +595,10 @@ preview_lines() {
         else
             local tmp; tmp="$(archive_preview_file "$ARCHIVE_FILE" "$path")" || { printf '%s\n' "$path"; return; }
             preview_lines_file "$tmp" "$width" "$height"
-            rm -rf -- "$(dirname -- "$(dirname -- "$tmp")")" 2>/dev/null || true
+            # Walk up only to the mktemp root we created; never above it.
+            local root="$tmp"
+            while [[ "$root" == "${TMPDIR:-/tmp}"/tmp.*/* ]]; do root="$(dirname -- "$root")"; done
+            safe_rm_tmp "$root" || true
         fi
         return
     fi
@@ -818,6 +852,7 @@ op_copy_move() { # copy|move
     (( rc == 0 )) && STATUS_MSG="$(msg done)" || STATUS_MSG="$(msg failed "$mode")"
 }
 op_trash_delete() { # trash|delete
+    if [[ -n "$ARCHIVE_FILE" ]]; then STATUS_MSG="$(msg archive_readonly)"; return 0; fi
     local mode="$1" sel; sel="$(selected_paths)"
     [[ -n "$sel" ]] || return 0
     local count total
@@ -843,6 +878,7 @@ op_compress() {
     [[ "$REPLY" == [fFpPcC]* ]] && layout="folder"
     prompt_line "$(msg name_prompt)"; local name="$REPLY"
     [[ -n "$name" ]] || name="archive"
+    valid_name "$name" || { STATUS_MSG="$(msg unsafe_name "$name")"; return 0; }
     local out="$CUR_DIR/$name.$format"
     [[ -e "$out" ]] && ! confirm "$(msg overwrite_confirm "$out")" && { STATUS_MSG="$(msg cancelled)"; return 0; }
     local -a items=(); local p
@@ -1018,25 +1054,46 @@ main_loop() {
                 if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" ]]; then
                     prompt_line "$(msg name_prompt)"
                     if [[ -n "$REPLY" ]]; then
-                        mv -i -- "${E_PATH[CURSOR]}" "$CUR_DIR/$REPLY" && load_entries
-                        STATUS_MSG="$(msg done)"
+                        if ! valid_name "$REPLY"; then STATUS_MSG="$(msg unsafe_name "$REPLY")"
+                        elif [[ -e "$CUR_DIR/$REPLY" || -L "$CUR_DIR/$REPLY" ]]; then STATUS_MSG="$(msg exists_refused "$REPLY")"
+                        else mv -- "${E_PATH[CURSOR]}" "$CUR_DIR/$REPLY" && load_entries; STATUS_MSG="$(msg done)"; fi
                     fi
                 fi ;;
             n)
-                prompt_line "$(msg name_prompt)"
-                [[ -n "$REPLY" ]] && { : >| "$CUR_DIR/$REPLY"; load_entries; } ;;
+                if [[ -n "$ARCHIVE_FILE" ]]; then STATUS_MSG="$(msg archive_readonly)"
+                else
+                    prompt_line "$(msg name_prompt)"
+                    if [[ -n "$REPLY" ]]; then
+                        if ! valid_name "$REPLY"; then STATUS_MSG="$(msg unsafe_name "$REPLY")"
+                        elif [[ -e "$CUR_DIR/$REPLY" || -L "$CUR_DIR/$REPLY" ]]; then STATUS_MSG="$(msg exists_refused "$REPLY")"
+                        else : > "$CUR_DIR/$REPLY" && load_entries; fi
+                    fi
+                fi ;;
             N)
-                prompt_line "$(msg name_prompt)"
-                [[ -n "$REPLY" ]] && { mkdir -p -- "$CUR_DIR/$REPLY"; load_entries; } ;;
+                if [[ -n "$ARCHIVE_FILE" ]]; then STATUS_MSG="$(msg archive_readonly)"
+                else
+                    prompt_line "$(msg name_prompt)"
+                    if [[ -n "$REPLY" ]]; then
+                        if ! valid_name "$REPLY"; then STATUS_MSG="$(msg unsafe_name "$REPLY")"
+                        elif [[ -e "$CUR_DIR/$REPLY" || -L "$CUR_DIR/$REPLY" ]]; then STATUS_MSG="$(msg exists_refused "$REPLY")"
+                        else mkdir -- "$CUR_DIR/$REPLY" && load_entries; fi
+                    fi
+                fi ;;
             u)
                 if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" ]]; then
-                    cp -a -- "${E_PATH[CURSOR]}" "${E_PATH[CURSOR]}.copy" && load_entries
+                    local dup="${E_PATH[CURSOR]}.copy" dn=1
+                    while [[ -e "$dup" || -L "$dup" ]]; do dup="${E_PATH[CURSOR]}.copy.$dn"; dn=$((dn+1)); done
+                    cp -a -- "${E_PATH[CURSOR]}" "$dup" && load_entries
                     STATUS_MSG="$(msg done)"
                 fi ;;
             L)
                 if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" ]]; then
                     prompt_line "$(msg name_prompt)"
-                    [[ -n "$REPLY" ]] && { ln -s -- "${E_PATH[CURSOR]}" "$CUR_DIR/$REPLY"; load_entries; }
+                    if [[ -n "$REPLY" ]]; then
+                        if ! valid_name "$REPLY"; then STATUS_MSG="$(msg unsafe_name "$REPLY")"
+                        elif [[ -e "$CUR_DIR/$REPLY" || -L "$CUR_DIR/$REPLY" ]]; then STATUS_MSG="$(msg exists_refused "$REPLY")"
+                        else ln -s -- "${E_PATH[CURSOR]}" "$CUR_DIR/$REPLY" && load_entries; fi
+                    fi
                 fi ;;
             C)
                 if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" ]]; then
@@ -1049,11 +1106,11 @@ main_loop() {
                     cleanup_terminal; "${EDITOR:-vi}" -- "${E_PATH[CURSOR]}"; enter_terminal; load_entries
                 fi ;;
             o)
-                if (( ${#E_PATH[@]} > 0 )); then
+                if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" ]]; then
                     cleanup_terminal; xdg-open -- "${E_PATH[CURSOR]}" >/dev/null 2>&1 & enter_terminal
                 fi ;;
             '!')
-                if (( ${#E_PATH[@]} > 0 )) && [[ -x "${E_PATH[CURSOR]}" ]]; then
+                if (( ${#E_PATH[@]} > 0 )) && [[ -z "$ARCHIVE_FILE" && -x "${E_PATH[CURSOR]}" ]]; then
                     cleanup_terminal; "${E_PATH[CURSOR]}"
                     read -rsn1 -p "" </dev/tty || true; enter_terminal
                 fi ;;

@@ -1,0 +1,1484 @@
+#!/usr/bin/env python3
+# License: GPLv3
+# Credits: Felipe Facundes
+"""fmx - terminal file manager (Python stdlib only).
+
+Optional helpers, used when present: bat, chafa, git, pdftotext, ffprobe, 7z.
+"""
+import codecs
+import hashlib
+import json
+import os
+import queue
+import re
+import select
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import termios
+import threading
+import time
+import tty
+import unicodedata
+import zipfile
+from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import datetime
+from urllib.parse import quote
+
+VERSION = "2.0"
+
+# ── i18n ────────────────────────────────────────────────────────────
+_LOCALE = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG", "en")
+LANG = {"pt": 1, "es": 2}.get(_LOCALE[:2], 0)
+
+MESSAGES = {  # key: (en, pt, es)
+    "help_hint": ("? help  : commands  f find  q quit", "? ajuda  : comandos  f buscar  q sair", "? ayuda  : comandos  f buscar  q salir"),
+    "empty": ("(empty)", "(vazio)", "(vacío)"),
+    "loading": ("loading…", "carregando…", "cargando…"),
+    "items": ("{} items", "{} itens", "{} elementos"),
+    "marked": ("{} marked", "{} marcados", "{} marcados"),
+    "free": ("{} free", "{} livres", "{} libres"),
+    "done": ("done: {}", "pronto: {}", "listo: {}"),
+    "failed": ("failed: {}", "falhou: {}", "falló: {}"),
+    "cancelled": ("cancelled", "cancelado", "cancelado"),
+    "readonly": ("archives are read-only (e extracts)", "compactados são somente leitura (e extrai)", "los comprimidos son de solo lectura (e extrae)"),
+    "clip": ("{} item(s) ready: p pastes ({})", "{} item(ns) prontos: p cola ({})", "{} elemento(s) listos: p pega ({})"),
+    "nothing": ("nothing to do", "nada a fazer", "nada que hacer"),
+    "name": ("name: ", "nome: ", "nombre: "),
+    "exists": ("already exists: {}", "já existe: {}", "ya existe: {}"),
+    "bad_name": ("invalid name", "nome inválido", "nombre no válido"),
+    "goto": ("go to: ", "ir para: ", "ir a: "),
+    "filter": ("filter: ", "filtro: ", "filtro: "),
+    "trash_q": ("move {} item(s) to trash? [y/N]", "mover {} item(ns) para a lixeira? [s/N]", "¿mover {} elemento(s) a la papelera? [s/N]"),
+    "delete_q": ("DELETE FOREVER {} item(s)? type 'yes': ", "APAGAR DEFINITIVO {} item(ns)? digite 'sim': ", "¿BORRAR PARA SIEMPRE {} elemento(s)? escribe 'sí': "),
+    "run_q": ("run {}? [y/N]", "executar {}? [s/N]", "¿ejecutar {}? [s/N]"),
+    "quit_q": ("jobs running: cancel and quit? [y/N]", "há tarefas rodando: cancelar e sair? [s/N]", "hay tareas en curso: ¿cancelar y salir? [s/N]"),
+    "archive_name": ("archive (.zip .tar .tar.gz .tar.xz): ", "arquivo (.zip .tar .tar.gz .tar.xz): ", "archivo (.zip .tar .tar.gz .tar.xz): "),
+    "no_undo": ("nothing to undo", "nada para desfazer", "nada que deshacer"),
+    "undone": ("undone: {}", "desfeito: {}", "deshecho: {}"),
+    "bookmark_set": ("press a key for the bookmark…", "pressione uma tecla para o marcador…", "pulsa una tecla para el marcador…"),
+    "bookmark_saved": ("bookmark '{}' saved", "marcador '{}' salvo", "marcador '{}' guardado"),
+    "count_mismatch": ("line count changed, nothing renamed", "número de linhas mudou, nada renomeado", "cambió el número de líneas, nada renombrado"),
+    "press": ("press any key", "pressione uma tecla", "pulsa una tecla"),
+    "find": ("find", "buscar", "buscar"),
+    "commands": ("commands", "comandos", "comandos"),
+    "bookmarks": ("bookmarks", "marcadores", "marcadores"),
+}
+
+
+def tr(key, *args):
+    return MESSAGES[key][LANG].format(*args)
+
+
+# command table: (key, method, (en, pt, es))
+COMMANDS = [
+    ("y", "copy", ("copy", "copiar", "copiar")),
+    ("x", "cut", ("cut", "recortar", "cortar")),
+    ("p", "paste", ("paste", "colar", "pegar")),
+    ("d", "trash", ("move to trash", "mover para a lixeira", "mover a la papelera")),
+    ("D", "delete", ("delete forever", "apagar definitivo", "borrar definitivo")),
+    ("u", "undo", ("undo", "desfazer", "deshacer")),
+    ("r", "rename", ("rename", "renomear", "renombrar")),
+    ("R", "bulk_rename", ("bulk rename in $EDITOR", "renomear em lote no $EDITOR", "renombrar en lote en $EDITOR")),
+    ("n", "new_file", ("new file", "novo arquivo", "nuevo archivo")),
+    ("N", "new_dir", ("new folder", "nova pasta", "nueva carpeta")),
+    (" ", "mark", ("mark (Space)", "marcar (Espaço)", "marcar (Espacio)")),
+    ("a", "mark_all", ("mark all", "marcar todos", "marcar todo")),
+    ("v", "invert", ("invert marks", "inverter marcação", "invertir marcas")),
+    ("z", "compress", ("compress", "compactar", "comprimir")),
+    ("e", "extract", ("extract", "extrair", "extraer")),
+    ("/", "filter", ("live filter", "filtro ao vivo", "filtro en vivo")),
+    ("f", "find", ("fuzzy find in subfolders", "busca fuzzy nas subpastas", "búsqueda difusa en subcarpetas")),
+    ("g", "goto", ("go to path (Tab completes)", "ir para caminho (Tab completa)", "ir a ruta (Tab completa)")),
+    ("~", "home", ("home folder", "pasta pessoal", "carpeta personal")),
+    ("-", "back", ("history back", "voltar no histórico", "atrás en el historial")),
+    ("=", "forward", ("history forward", "avançar no histórico", "adelante en el historial")),
+    ("m", "set_bookmark", ("save bookmark", "salvar marcador", "guardar marcador")),
+    ("'", "bookmarks", ("jump to bookmark", "saltar para marcador", "saltar a marcador")),
+    (".", "hidden", ("toggle hidden", "mostrar/ocultar ocultos", "mostrar/ocultar ocultos")),
+    ("s", "sort", ("cycle sort", "alternar ordenação", "alternar orden")),
+    ("I", "reverse", ("reverse sort", "inverter ordem", "invertir orden")),
+    ("S", "sizes", ("folder sizes", "tamanho das pastas", "tamaño de carpetas")),
+    ("t", "new_tab", ("new tab (Tab, 1-9 switch)", "nova aba (Tab, 1-9 alterna)", "nueva pestaña (Tab, 1-9)")),
+    ("w", "close_tab", ("close tab", "fechar aba", "cerrar pestaña")),
+    ("E", "edit", ("edit", "editar", "editar")),
+    ("o", "open_ext", ("open with system app", "abrir com o app do sistema", "abrir con la app del sistema")),
+    ("!", "run", ("run executable", "executar", "ejecutar")),
+    ("T", "shell", ("shell here", "shell aqui", "shell aquí")),
+    ("i", "info", ("properties + sha256", "propriedades + sha256", "propiedades + sha256")),
+    ("c", "cancel", ("cancel job", "cancelar tarefa", "cancelar tarea")),
+    ("?", "help", ("help", "ajuda", "ayuda")),
+    ("q", "quit", ("quit", "sair", "salir")),
+]
+
+# ── text helpers ────────────────────────────────────────────────────
+SGR = re.compile(r"(\x1b\[[0-9;:]*m)")
+ESCAPES = re.compile(r"\x1b(\][^\x07\x1b]*(\x07|\x1b\\)|\[[0-9;:?]*[ -/]*[@-~]|.)")
+
+
+def char_width(ch):
+    if unicodedata.combining(ch) or ch in "\u200b\u200d\ufe0f":
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+
+def safe(text):
+    """Neutralize control characters and undecodable bytes in names."""
+    return "".join("?" if unicodedata.category(c) in ("Cc", "Cs") else c for c in text)
+
+
+def fit(text, width, pad=True):
+    """Clip to a visible width, keeping SGR color codes intact."""
+    out, used = [], 0
+    for i, part in enumerate(SGR.split(text)):
+        if i % 2:
+            out.append(part)
+            continue
+        for ch in part:
+            w = char_width(ch)
+            if used + w > width:
+                break
+            out.append(ch)
+            used += w
+    return "".join(out) + "\x1b[0m" + (" " * (width - used) if pad else "")
+
+
+def human(n):
+    for unit in "BKMGT":
+        if n < 1024 or unit == "T":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+
+
+def paint(text, code):
+    return f"\x1b[{code}m{text}\x1b[0m" if "NO_COLOR" not in os.environ else text
+
+
+# ── safe filesystem operations ──────────────────────────────────────
+class Cancelled(Exception):
+    pass
+
+
+def unique(path):
+    """Return a path that does not exist yet: nothing is ever overwritten."""
+    if not os.path.lexists(path):
+        return path
+    head, name = os.path.split(path)
+    stem, dot, ext = name.partition(".") if not name.startswith(".") else (name, "", "")
+    n = 1
+    while os.path.lexists(os.path.join(head, f"{stem} ({n}){dot}{ext}")):
+        n += 1
+    return os.path.join(head, f"{stem} ({n}){dot}{ext}")
+
+
+def is_inside(child, parent):
+    parent = os.path.realpath(parent)
+    return os.path.commonpath([os.path.realpath(child), parent]) == parent
+
+
+def remove(path):
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
+
+def tree_size(path, cancel=None):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0
+    if not stat.S_ISDIR(st.st_mode):
+        return st.st_size
+    total = 0
+    for root, dirs, files in os.walk(path):
+        if cancel and cancel.is_set():
+            break
+        for name in files + [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def copy_tree(src, dst, job):
+    """Copy preserving symlinks and metadata, with progress and cancellation."""
+    if job.cancel.is_set():
+        raise Cancelled
+    mode = os.lstat(src).st_mode
+    if stat.S_ISLNK(mode):
+        os.symlink(os.readlink(src), dst)
+    elif stat.S_ISDIR(mode):
+        os.mkdir(dst)
+        with os.scandir(src) as it:
+            for entry in it:
+                copy_tree(entry.path, os.path.join(dst, entry.name), job)
+        shutil.copystat(src, dst)
+    elif stat.S_ISREG(mode):
+        with open(src, "rb") as fin, open(dst, "xb") as fout:
+            while chunk := fin.read(1 << 20):
+                if job.cancel.is_set():
+                    raise Cancelled
+                fout.write(chunk)
+                job.done += len(chunk)
+        shutil.copystat(src, dst)
+    else:
+        raise OSError(f"special file: {src}")
+
+
+def transfer(src, dst, job, move):
+    """Copy or move src to dst (which must not exist). Source survives failures."""
+    if os.path.lexists(dst):
+        raise FileExistsError(dst)
+    if os.path.isdir(src) and not os.path.islink(src) and is_inside(os.path.dirname(dst), src):
+        raise OSError(f"cannot put a folder inside itself: {src}")
+    if move and os.lstat(src).st_dev == os.lstat(os.path.dirname(dst)).st_dev:
+        os.rename(src, dst)
+        return
+    try:
+        copy_tree(src, dst, job)
+    except BaseException:
+        if os.path.lexists(dst):
+            remove(dst)  # only the partial copy created above
+        raise
+    if move:
+        remove(src)
+
+
+def trash_home():
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "Trash")
+
+
+def trash(path, job):
+    """FreeDesktop trash. Returns (trashed_path, info_path)."""
+    files, info = (os.path.join(trash_home(), d) for d in ("files", "info"))
+    os.makedirs(files, mode=0o700, exist_ok=True)
+    os.makedirs(info, mode=0o700, exist_ok=True)
+    if is_inside(trash_home(), path) and not os.path.islink(path):
+        raise OSError(f"contains the trash: {path}")
+    base, n = os.path.basename(path), 0
+    while True:
+        name = f"{base}.{n}" if n else base
+        meta = os.path.join(info, name + ".trashinfo")
+        target = os.path.join(files, name)
+        n += 1
+        if os.path.lexists(target):
+            continue
+        try:
+            fh = open(meta, "x")  # atomically reserves the name
+            break
+        except FileExistsError:
+            continue
+    with fh:
+        fh.write(f"[Trash Info]\nPath={quote(os.fsencode(os.path.abspath(path)))}\n"
+                 f"DeletionDate={datetime.now():%Y-%m-%dT%H:%M:%S}\n")
+    try:
+        transfer(path, target, job, move=True)
+    except BaseException:
+        if os.path.lexists(path):
+            os.remove(meta)
+        raise
+    return target, meta
+
+
+def revert(steps, job):
+    """Undo journal steps. Never destroys data: created items go to the trash."""
+    for step in reversed(steps):
+        if step[0] == "created":
+            if os.path.lexists(step[1]):
+                trash(step[1], job)
+        elif step[0] == "renamed":
+            rename_many([(b, a) for a, b in step[1]])  # handles swaps
+        else:  # ("moved", now, before, trashinfo_or_None)
+            _, now, before, meta = step
+            os.makedirs(os.path.dirname(before), exist_ok=True)
+            transfer(now, before, job, move=True)
+            if meta and os.path.exists(meta):
+                os.remove(meta)
+
+
+def rename_many(pairs):
+    """Two-phase rename, so swaps work. Returns journal steps."""
+    pairs = [(a, b) for a, b in pairs if a != b]
+    sources = {a for a, _ in pairs}
+    targets = [b for _, b in pairs]
+    if len(set(targets)) != len(targets):
+        raise OSError("duplicate target names")
+    for b in targets:
+        if os.path.lexists(b) and b not in sources:
+            raise FileExistsError(b)
+    temps = []
+    for i, (a, b) in enumerate(pairs):
+        tmp = unique(f"{a}.fmx-tmp{i}")
+        os.rename(a, tmp)
+        temps.append((tmp, a, b))
+    for tmp, _, b in temps:
+        os.rename(tmp, b)
+    return [("renamed", pairs)] if pairs else []
+
+
+# ── archives (browsed as read-only folders) ─────────────────────────
+ARCHIVE_EXT = (".zip", ".jar", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".7z", ".rar")
+
+
+def is_archive(path):
+    return path.lower().endswith(ARCHIVE_EXT) and os.path.isfile(path)
+
+
+def safe_member(name):
+    return not (name.startswith("/") or ".." in name.split("/"))
+
+
+class Archive:
+    def __init__(self, path):
+        self.path = path
+        low = path.lower()
+        self.kind = "7z" if low.endswith((".7z", ".rar")) else "zip" if low.endswith((".zip", ".jar")) else "tar"
+        self.members = {}  # inner path -> (is_dir, size, original name)
+        for name, is_dir, size in self._list():
+            clean = "/".join(p for p in name.split("/") if p not in ("", "."))
+            if not clean or not safe_member(name):
+                continue
+            parts = clean.split("/")
+            for i in range(1, len(parts)):
+                self.members.setdefault("/".join(parts[:i]), (True, 0, None))
+            self.members[clean] = (is_dir, size, name)
+
+    def _list(self):
+        if self.kind == "zip":
+            with zipfile.ZipFile(self.path) as z:
+                return [(i.filename, i.is_dir(), i.file_size) for i in z.infolist()]
+        if self.kind == "tar":
+            with tarfile.open(self.path) as t:
+                return [(m.name, m.isdir(), m.size) for m in t.getmembers()]
+        out = subprocess.run(["7z", "l", "-slt", "-ba", "-p", "--", self.path], capture_output=True,
+                             text=True, errors="replace", check=True, stdin=subprocess.DEVNULL).stdout
+        items = []
+        for block in out.split("\n\n"):
+            f = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
+            if "Path" in f:
+                is_dir = f.get("Folder") == "+" or f.get("Attributes", "").startswith("D")
+                items.append((f["Path"], is_dir, int(f.get("Size") or 0)))
+        return items
+
+    def extract(self, inners, dest, job):
+        """Extract the chosen inner paths (all when empty) into an empty folder."""
+        wanted = [n for n in self.members
+                  if not inners or any(n == i or n.startswith(i + "/") for i in inners)]
+        names = [self.members[n][2] for n in wanted if self.members[n][2] is not None]
+        if self.kind == "zip":
+            with zipfile.ZipFile(self.path) as z:
+                for name in names:
+                    if job.cancel.is_set():
+                        raise Cancelled
+                    z.extract(name, dest)
+        elif self.kind == "tar":
+            chosen = set(names)
+            with tarfile.open(self.path) as t:
+                for m in t.getmembers():
+                    if job.cancel.is_set():
+                        raise Cancelled
+                    if m.name not in chosen:
+                        continue
+                    if hasattr(tarfile, "data_filter"):
+                        t.extract(m, dest, filter="data")
+                    elif m.isfile() or m.isdir():  # old Python: no links
+                        t.extract(m, dest)
+        else:
+            cmd = ["7z", "x", "-y", "-p", f"-o{dest}", "--", self.path] + (names if inners else [])
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           stdin=subprocess.DEVNULL)
+
+
+def compress(sources, out, job):
+    low = out.lower()
+    if low.endswith(".zip"):
+        with zipfile.ZipFile(out, "x", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
+            for src in sources:
+                base = os.path.dirname(src)
+                walk = os.walk(src) if os.path.isdir(src) else [(base, [], [os.path.basename(src)])]
+                for root, _, files in walk:
+                    if os.path.isdir(src):
+                        z.write(root, os.path.relpath(root, base))
+                    for name in files:
+                        full = os.path.join(root, name)
+                        if job.cancel.is_set():
+                            raise Cancelled
+                        if os.path.isfile(full) and full != out:
+                            z.write(full, os.path.relpath(full, base))
+                            job.done += os.path.getsize(full)
+        return
+    mode = {"gz": "x:gz", "tgz": "x:gz", "xz": "x:xz", "tar": "x:"}[low.rsplit(".", 1)[-1]]
+
+    def step(info):
+        if job.cancel.is_set():
+            raise Cancelled
+        job.done += info.size
+        return info
+
+    with tarfile.open(out, mode) as t:
+        for src in sources:
+            t.add(src, arcname=os.path.basename(src), filter=step)
+
+
+# ── background jobs ─────────────────────────────────────────────────
+class Job:
+    def __init__(self, label, func):
+        self.label, self.func = label, func
+        self.cancel = threading.Event()
+        self.done = self.total = 0
+        self.journal, self.error = [], None
+
+
+@dataclass
+class Entry:
+    name: str
+    path: str
+    is_dir: bool = False
+    is_link: bool = False
+    is_exec: bool = False
+    size: int = 0
+    mtime: float = 0
+
+
+class Tab:
+    def __init__(self, cwd):
+        self.cwd, self.arc, self.prefix = cwd, None, ""
+        self.cursor = self.offset = 0
+        self.marks, self.filter = set(), ""
+        self.entries, self.error = [], ""
+        self.past, self.future = [], []
+
+
+def scan(path, hidden):
+    entries = []
+    with os.scandir(path) as it:
+        for d in it:
+            if not hidden and d.name.startswith("."):
+                continue
+            try:
+                st = d.stat(follow_symlinks=False)
+                is_dir = d.is_dir()
+                entries.append(Entry(d.name, d.path, is_dir, d.is_symlink(),
+                                     not is_dir and bool(st.st_mode & 0o111), st.st_size, st.st_mtime))
+            except OSError:
+                entries.append(Entry(d.name, d.path))
+    return entries
+
+
+def natural(text):
+    return [int(p) if i % 2 else p for i, p in enumerate(re.split(r"(\d+)", text.lower()))]
+
+
+def fuzzy(needle, hay):
+    """Subsequence score (higher is better) or None."""
+    low, pos, score = hay.lower(), -1, 0
+    for ch in needle.lower():
+        nxt = low.find(ch, pos + 1)
+        if nxt < 0:
+            return None
+        score += 8 if nxt == pos + 1 else 0
+        score += 6 if nxt == 0 or low[nxt - 1] in "/_-. " else 0
+        pos = nxt
+    if needle.lower() in low.rsplit("/", 1)[-1]:
+        score += 40
+    return score - len(hay) / 20
+
+
+# ── preview (runs in a worker thread, never blocks the UI) ──────────
+def capture(cmd):
+    r = subprocess.run(cmd, capture_output=True, timeout=5, stdin=subprocess.DEVNULL)
+    return r.stdout.decode("utf-8", "replace").splitlines()
+
+
+def only_colors(line):
+    line = ESCAPES.sub(lambda m: m[0] if SGR.fullmatch(m[0]) else "", line.expandtabs(4))
+    return "".join(c for c in line if c == "\x1b" or unicodedata.category(c) != "Cc")
+
+
+def text_preview(data, height):
+    return [safe(l.expandtabs(4)) for l in data.decode("utf-8", "replace").split("\n")[:height]]
+
+
+def hex_preview(data, height):
+    return [f"{i:06x}  {data[i:i + 8].hex(' '):<23}  " +
+            "".join(chr(b) if 32 <= b < 127 else "." for b in data[i:i + 8])
+            for i in range(0, min(len(data), height * 8), 8)]
+
+
+def build_preview(path, width, height):
+    low = path.lower()
+    st = os.stat(path)
+    if stat.S_ISDIR(st.st_mode):
+        items = sorted(scan(path, False), key=lambda e: (not e.is_dir, natural(e.name)))
+        return [paint(safe(e.name) + "/", "1;36") if e.is_dir else safe(e.name)
+                for e in items[:height]] or [tr("empty")]
+    if not stat.S_ISREG(st.st_mode):
+        return ["special file"]  # opening a FIFO would block forever
+    meta = f"{human(st.st_size)} · {stat.filemode(st.st_mode)} · {datetime.fromtimestamp(st.st_mtime):%Y-%m-%d %H:%M}"
+    head = [paint(meta, "2"), ""]
+    room = height - 2
+    if is_archive(path):
+        arc = Archive(path)
+        return head + [safe(n) + ("/" if v[0] else "") for n, v in sorted(arc.members.items())[:room]]
+    if low.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg")) and shutil.which("chafa"):
+        out = capture(["chafa", "-f", "symbols", "--animate=off", "-s", f"{width}x{room}", "--", path])
+        return head + [only_colors(l) for l in out]
+    if low.endswith(".pdf") and shutil.which("pdftotext"):
+        return head + [safe(l) for l in capture(["pdftotext", "-l", "2", "-layout", "--", path, "-"])[:room]]
+    if low.endswith((".mp3", ".ogg", ".flac", ".wav", ".m4a", ".mp4", ".mkv", ".webm", ".avi", ".mov")) \
+            and shutil.which("ffprobe"):
+        r = subprocess.run(["ffprobe", "-hide_banner", os.path.abspath(path)], capture_output=True, timeout=5)
+        return head + [safe(l) for l in r.stderr.decode("utf-8", "replace").splitlines()[:room]]
+    with open(path, "rb") as fh:
+        data = fh.read(64 * 1024)
+    if b"\0" in data:
+        return head + hex_preview(data, room)
+    bat = shutil.which("bat") or shutil.which("batcat")
+    if bat and data:
+        out = capture([bat, "--color=always", "--style=numbers", "--wrap=never", "--paging=never",
+                       f"--line-range=:{room}", f"--terminal-width={width}", "--", path])
+        return head + [only_colors(l) for l in out]
+    return head + text_preview(data, room)
+
+
+# ── application ─────────────────────────────────────────────────────
+class App:
+    def __init__(self, start):
+        self.conf_path = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                                      "shell_utils", "fmx.json")
+        self.conf = {"hidden": False, "sort": "name", "reverse": False, "bookmarks": {}}
+        try:
+            with open(self.conf_path) as fh:
+                self.conf.update(json.load(fh))
+        except (OSError, ValueError):
+            pass
+        self.tabs, self.tab_i = [Tab(start)], 0
+        self.clip, self.clip_move = [], False
+        self.journal = []  # undo stack: (label, steps)
+        self.jobs, self.job, self.finished = queue.Queue(), None, queue.Queue()
+        self.du, self.git = {}, {}
+        self.previews, self.pv_want = OrderedDict(), None
+        self.pv_event = threading.Event()
+        self.wake_r, self.wake_w = os.pipe()
+        os.set_blocking(self.wake_w, False)
+        self.status, self.frame, self.running, self.last_click = "", [], True, (0, 0)
+        self.keys, self.decoder = [], codecs.getincrementaldecoder("utf-8")("replace")
+        threading.Thread(target=self.job_worker, daemon=True).start()
+        threading.Thread(target=self.preview_worker, daemon=True).start()
+
+    @property
+    def t(self):
+        return self.tabs[self.tab_i]
+
+    @property
+    def current(self):
+        t = self.t
+        return t.entries[t.cursor] if t.entries else None
+
+    def wake(self):
+        try:
+            os.write(self.wake_w, b".")
+        except BlockingIOError:
+            pass
+
+    # ── loading ─────────────────────────────────────────────────────
+    def load(self, keep=None):
+        t = self.t
+        keep = keep or (self.current.path if self.current else None)
+        t.error = ""
+        try:
+            if t.arc:
+                entries = [Entry(n.rsplit("/", 1)[-1], n, v[0], size=v[1])
+                           for n, v in t.arc.members.items()
+                           if (n.rsplit("/", 1)[0] + "/" if "/" in n else "") == t.prefix]
+            else:
+                entries = scan(t.cwd, self.conf["hidden"])
+        except OSError as exc:
+            entries, t.error = [], exc.strerror
+        key = {"name": lambda e: natural(e.name), "size": lambda e: -self.du.get(e.path, e.size),
+               "date": lambda e: -e.mtime,
+               "ext": lambda e: (os.path.splitext(e.name)[1].lower(), natural(e.name))}
+        entries.sort(key=key.get(self.conf["sort"], key["name"]), reverse=self.conf["reverse"])
+        entries.sort(key=lambda e: not e.is_dir)
+        if t.filter:
+            entries = [e for e in entries if fuzzy(t.filter, e.name) is not None]
+        t.entries = entries
+        t.marks &= {e.path for e in entries}
+        index = next((i for i, e in enumerate(entries) if e.path == keep), None)
+        t.cursor = index if index is not None else max(0, min(t.cursor, len(entries) - 1))
+
+    def reload(self, keep=None):
+        self.previews.clear()
+        self.git.clear()
+        self.load(keep)
+
+    def go(self, path, select_path=None, record=True):
+        t = self.t
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isdir(path) or not os.access(path, os.R_OK | os.X_OK):
+            self.status = tr("failed", path)
+            return
+        if record and path != t.cwd:
+            t.past.append(t.cwd)
+            t.future.clear()
+        t.cwd, t.arc, t.prefix, t.filter, t.cursor, t.offset = path, None, "", "", 0, 0
+        t.marks, t.entries = set(), []
+        self.load(select_path)
+
+    def git_info(self, path):
+        if path in self.git:
+            return self.git[path]
+        self.git[path] = ("", {})
+
+        def work():
+            try:
+                base = ["git", "--no-optional-locks", "-C", path]
+                prefix = subprocess.run(base + ["rev-parse", "--show-prefix"], capture_output=True, timeout=5)
+                if prefix.returncode:
+                    return
+                prefix = prefix.stdout.decode(errors="replace").strip()
+                raw = subprocess.run(base + ["status", "--porcelain", "-z", "-b", "--no-renames", "--", "."],
+                                     capture_output=True, timeout=10).stdout.decode(errors="replace").split("\0")
+                branch, marks = "", {}
+                for item in raw:
+                    if item.startswith("## "):
+                        branch = item[3:].split("...")[0]
+                    elif len(item) > 3:
+                        marks[item[3 + len(prefix):].split("/")[0]] = "?" if item[0] == "?" else "±"
+                self.git[path] = (branch, marks)
+                self.wake()
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+        return self.git[path]
+
+    # ── workers ─────────────────────────────────────────────────────
+    def job_worker(self):
+        while True:
+            job = self.jobs.get()
+            self.job = job
+            try:
+                job.func(job)
+            except Cancelled:
+                job.error = tr("cancelled")
+            except Exception as exc:  # report, never kill the worker
+                job.error = str(exc)
+            self.finished.put(job)
+            self.job = None
+            self.wake()
+
+    def submit(self, label, func, sources=()):
+        def run(job):
+            job.total = sum(tree_size(p, job.cancel) for p in sources)
+            func(job)
+        self.jobs.put(Job(label, run))
+
+    def preview_worker(self):
+        while True:
+            self.pv_event.wait()
+            self.pv_event.clear()
+            want = self.pv_want
+            if not want or want in self.previews:
+                continue
+            try:
+                lines = build_preview(want[0], want[1], want[2])
+            except Exception as exc:
+                lines = [safe(str(exc))]
+            self.previews[want] = lines
+            while len(self.previews) > 64:
+                self.previews.popitem(last=False)
+            self.wake()
+
+    def preview_for(self, width, height):
+        e, t = self.current, self.t
+        if not e:
+            return []
+        if t.arc:  # nothing is extracted just to move the cursor
+            if e.is_dir:
+                return [safe(n[len(e.path) + 1:]) for n in sorted(t.arc.members)
+                        if n.startswith(e.path + "/")][:height]
+            return [safe(e.name), human(e.size)]
+        want = (e.path, width, height, e.mtime, e.size)
+        if want in self.previews:
+            return self.previews[want]
+        if want != self.pv_want:
+            self.pv_want = want
+            self.pv_event.set()
+        return [paint(tr("loading"), "2")]
+
+    # ── drawing ─────────────────────────────────────────────────────
+    def row(self, e, width, active, marks, git, selected):
+        ext = os.path.splitext(e.name)[1].lower()
+        if e.is_link:
+            icon, color = "↪", "1;35"
+        elif e.is_dir:
+            icon, color = "▸", "1;36"
+        elif e.name.lower().endswith(ARCHIVE_EXT):
+            icon, color = "≡", "1;31"
+        elif ext in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"):
+            icon, color = "▣", "33"
+        elif ext in (".mp3", ".ogg", ".flac", ".wav", ".mp4", ".mkv", ".webm"):
+            icon, color = "♪", "35"
+        elif e.is_exec:
+            icon, color = "*", "1;32"
+        else:
+            icon, color = "·", "0"
+        mark = "●" if e.path in marks else " "
+        flag = git.get(e.name, " ")
+        size = human(self.du[e.path]) if e.path in self.du else "" if e.is_dir else human(e.size)
+        right = f" {size:>7}" if active else ""
+        name_w = max(1, width - 5 - len(right))
+        text = f"{mark}{flag}{icon} {fit(safe(e.name), name_w).replace(chr(27) + '[0m', '')}{right} "
+        if selected:
+            return "\x1b[7m" + fit(text, width)
+        return fit(paint(text, "1;33" if mark == "●" else color), width)
+
+    def column(self, entries, cursor, offset, height, width, **kw):
+        out = [self.row(e, width, kw.get("active", False), kw.get("marks", ()), kw.get("git", {}), i == cursor)
+               for i, e in enumerate(entries[offset:offset + height], offset)]
+        return out + [" " * width] * (height - len(out))
+
+    def size(self):
+        s = shutil.get_terminal_size()
+        return max(s.lines, 8), max(s.columns, 30)
+
+    def draw(self, bottom=None, overlay=None):
+        rows, cols = self.size()
+        t, height = self.t, rows - 4
+        branch, marks_git = ("", {}) if t.arc else self.git_info(t.cwd)
+        tabs = " ".join(paint(f" {i + 1}:{safe(os.path.basename(x.cwd) or '/')} ",
+                              "7" if i == self.tab_i else "2") for i, x in enumerate(self.tabs))
+        path = safe(t.cwd.replace(os.path.expanduser("~"), "~", 1))
+        if t.arc:
+            path = f"{path}/{safe(os.path.basename(t.arc.path))}:/{safe(t.prefix)}"
+        lines = [fit(f"{paint('◉ fmx', '1;36')}  {tabs}", cols),
+                 fit(paint(path, "1") + (paint(f"   ⎇ {branch}", "1;35") if branch else "")
+                     + (paint(f"   /{t.filter}", "1;33") if t.filter else ""), cols),
+                 paint("─" * cols, "2")]
+        t.offset = max(min(t.offset, t.cursor), t.cursor - height + 1, 0)
+        if overlay:
+            body = [fit(x, cols) for x in overlay[:height]]
+            body += [" " * cols] * (height - len(body))
+        else:
+            parent_w = cols // 6 if cols >= 90 else 0
+            mid_w = (cols - parent_w) // 2 if cols >= 60 else cols
+            prev_w = cols - mid_w - parent_w - (2 if parent_w else 1)
+            mid = self.column(t.entries, t.cursor, t.offset, height, mid_w,
+                              active=True, marks=t.marks, git=marks_git)
+            if not t.entries:
+                mid[0] = fit(paint("  " + (t.error or tr("empty")), "2"), mid_w)
+            parts = [mid]
+            if parent_w:
+                up = []
+                if not t.arc and t.cwd != "/":
+                    try:
+                        up = sorted(scan(os.path.dirname(t.cwd), self.conf["hidden"]),
+                                    key=lambda e: (not e.is_dir, natural(e.name)))
+                    except OSError:
+                        pass
+                here = next((i for i, e in enumerate(up) if e.path == t.cwd), 0)
+                parts.insert(0, self.column(up, here, max(0, here - height // 2), height, parent_w))
+            if prev_w > 0:
+                pv = self.preview_for(prev_w - 1, height)[:height]
+                parts.append([fit(" " + x, prev_w) for x in pv + [""] * (height - len(pv))])
+            body = [paint("│", "2").join(cells) for cells in zip(*parts)]
+        lines += body
+        info = [tr("items", len(t.entries))]
+        if t.marks:
+            info.append(paint(tr("marked", len(t.marks)), "1;33"))
+        try:
+            info.append(tr("free", human(shutil.disk_usage(t.cwd).free)))
+        except OSError:
+            pass
+        info.append(f"{self.conf['sort']}{'↑' if self.conf['reverse'] else ''}")
+        job = self.job
+        if job:
+            pct = min(100, job.done * 100 // job.total) if job.total else 0
+            bar = "█" * (pct // 5) + "░" * (20 - pct // 5)
+            info.append(paint(f"{job.label} {bar} {pct}% (c)", "1;32"))
+        if bottom is None:
+            bottom = paint(safe(self.status), "1;33") if self.status else paint(tr("help_hint"), "2")
+        lines[len(lines):] = [fit(" · ".join(info), cols), fit(bottom, cols)]
+        out = [f"\x1b[{i + 1};1H{line}" for i, line in enumerate(lines)
+               if i >= len(self.frame) or self.frame[i] != line]
+        self.frame = lines
+        if out:
+            sys.stdout.write("\x1b[?2026h" + "".join(out) + "\x1b[?2026l")
+            sys.stdout.flush()
+
+    # ── input ───────────────────────────────────────────────────────
+    TOKEN = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b(?:\[|O)[0-9;]*[A-Za-z~]|.", re.S)
+    NAMES = {"A": "up", "B": "down", "C": "right", "D": "left", "H": "home", "F": "end",
+             "1~": "home", "4~": "end", "5~": "pgup", "6~": "pgdn", "3~": "del"}
+
+    def read_key(self, timeout=None):
+        if not self.keys:
+            ready = select.select([0, self.wake_r], [], [], timeout)[0]
+            if self.wake_r in ready:
+                os.read(self.wake_r, 4096)
+            if 0 not in ready:
+                return None
+            data = os.read(0, 4096)
+            if data.endswith((b"\x1b", b"[", b"<", b";")) and select.select([0], [], [], 0.03)[0]:
+                data += os.read(0, 4096)
+            for m in self.TOKEN.finditer(self.decoder.decode(data)):
+                s = m[0]
+                if m[1]:
+                    if m[4] == "M":
+                        self.keys.append(("mouse", int(m[1]), int(m[2]), int(m[3])))
+                elif len(s) > 1:
+                    self.keys.append(self.NAMES.get(s[2:], ""))
+                else:
+                    self.keys.append({"\r": "enter", "\n": "enter", "\x7f": "backspace", "\b": "backspace",
+                                      "\t": "tab", "\x1b": "esc", "\x03": "esc", "\x04": "ctrl-d",
+                                      "\x15": "ctrl-u"}.get(s, s))
+        return self.keys.pop(0) if self.keys else None
+
+    def wait_key(self):
+        while (key := self.read_key()) is None:
+            self.draw()
+        return key
+
+    def prompt(self, label, text="", on_change=None, complete=False):
+        pos = len(text)
+        while True:
+            shown = f"{paint(label, '1;36')}{safe(text[:pos])}\x1b[7m{safe(text[pos:pos + 1]) or ' '}\x1b[27m{safe(text[pos + 1:])}"
+            self.draw(bottom=shown)
+            key = self.read_key()
+            if key is None or isinstance(key, tuple):
+                continue
+            old = text
+            if key == "enter":
+                return text
+            if key == "esc":
+                return None
+            if key == "backspace" and pos:
+                text, pos = text[:pos - 1] + text[pos:], pos - 1
+            elif key == "del":
+                text = text[:pos] + text[pos + 1:]
+            elif key in ("left", "right"):
+                pos = max(0, min(len(text), pos + (1 if key == "right" else -1)))
+            elif key in ("home", "end"):
+                pos = 0 if key == "home" else len(text)
+            elif key == "ctrl-u":
+                text, pos = "", 0
+            elif key == "tab" and complete:
+                full = os.path.join(self.t.cwd, os.path.expanduser(text))
+                head, part = os.path.split(full)
+                try:
+                    hits = [n + "/" * os.path.isdir(os.path.join(head, n)) for n in os.listdir(head)
+                            if n.startswith(part)]
+                except OSError:
+                    hits = []
+                if hits:
+                    add = os.path.commonprefix(hits)[len(part):]
+                    text, pos = text + add, len(text + add)
+            elif len(key) == 1 and key.isprintable():
+                text, pos = text[:pos] + key + text[pos:], pos + 1
+            if on_change and text != old:
+                on_change(text)
+
+    def yes(self, question):
+        self.draw(bottom=paint(question, "1;31"))
+        return str(self.wait_key()).lower() in ("y", "s")
+
+    def picker(self, title, source):
+        """Filterable list. source() -> [(label, value)]; returns a value or None."""
+        query, index = "", 0
+        while True:
+            items = source()
+            if query:
+                scored = [(s, it) for it in items if (s := fuzzy(query, it[0])) is not None]
+                items = [it for _, it in sorted(scored, key=lambda x: -x[0])]
+            rows = self.size()[0] - 4
+            index = max(0, min(index, len(items) - 1))
+            top = max(0, index - rows + 2)
+            view = [paint(f" {title}: {safe(query)}▏  ({len(items)})", "1;36")]
+            view += [("\x1b[7m" if i == index else "") + " " + safe(items[i][0])
+                     for i in range(top, min(len(items), top + rows - 1))]
+            self.draw(overlay=view)
+            key = self.read_key(0.2)
+            if key == "esc":
+                return None
+            if key == "enter":
+                return items[index][1] if items else None
+            if key in ("up", "down"):
+                index += 1 if key == "down" else -1
+            elif key == "backspace":
+                query = query[:-1]
+            elif isinstance(key, str) and len(key) == 1 and key.isprintable():
+                query, index = query + key, 0
+
+    def suspend(self, cmd, pause=False, **kw):
+        self.screen(False)
+        try:
+            subprocess.run(cmd, **kw)
+        except (OSError, KeyboardInterrupt) as exc:
+            print(exc)
+        if pause:
+            print("\n" + tr("press"))
+        self.screen(True)
+        if pause:
+            os.read(0, 64)
+        self.reload()
+
+    def screen(self, on):
+        if on:
+            tty.setraw(0)
+            sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[2J")
+            self.frame = []
+        else:
+            sys.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?7h\x1b[?25h\x1b[?1049l")
+            termios.tcsetattr(0, termios.TCSADRAIN, self.saved)
+        sys.stdout.flush()
+
+    # ── navigation ──────────────────────────────────────────────────
+    def move(self, delta):
+        self.t.cursor = max(0, min(len(self.t.entries) - 1, self.t.cursor + delta))
+
+    def enter(self):
+        e, t = self.current, self.t
+        if not e:
+            return
+        if e.is_dir:
+            if t.arc:
+                t.prefix, t.cursor, t.filter = e.path + "/", 0, ""
+                t.marks.clear()
+                self.load()
+            else:
+                self.go(e.path)
+        elif t.arc:
+            self.status = tr("readonly")
+        elif is_archive(e.path):
+            try:
+                arc = Archive(e.path)
+            except Exception as exc:
+                self.status = tr("failed", exc)
+                return
+            t.arc, t.prefix, t.cursor, t.filter, t.entries = arc, "", 0, "", []
+            t.marks.clear()
+            self.load()
+        else:
+            try:
+                with open(e.path, "rb") as fh:
+                    is_text = os.path.isfile(e.path) and b"\0" not in fh.read(4096)
+            except OSError as exc:
+                self.status = tr("failed", exc.strerror)
+                return
+            self.edit() if is_text else self.open_ext()
+
+    def parent(self):
+        t = self.t
+        if t.arc and t.prefix:
+            old = t.prefix.rstrip("/")
+            t.prefix = old.rsplit("/", 1)[0] + "/" if "/" in old else ""
+            self.load(old)
+        elif t.arc:
+            old = t.arc.path
+            t.arc, t.entries = None, []
+            self.load(old)
+        elif t.cwd != "/":
+            self.go(os.path.dirname(t.cwd), t.cwd)
+
+    def home(self):
+        self.go("~")
+
+    def back(self):
+        t = self.t
+        if t.past:
+            t.future.append(t.cwd)
+            self.go(t.past.pop(), record=False)
+
+    def forward(self):
+        t = self.t
+        if t.future:
+            t.past.append(t.cwd)
+            self.go(t.future.pop(), record=False)
+
+    def goto(self):
+        text = self.prompt(tr("goto"), complete=True)
+        if text:
+            path = os.path.join(self.t.cwd, os.path.expanduser(text))
+            self.go(path) if os.path.isdir(path) else self.go(os.path.dirname(path), os.path.normpath(path))
+
+    def filter(self):
+        def apply(text):
+            self.t.filter, self.t.cursor = text, 0
+            self.load("")
+        if self.prompt(tr("filter"), self.t.filter, apply) is None:
+            apply("")
+
+    def find(self):
+        root, found, stop = self.t.cwd, [], threading.Event()
+        hidden = self.conf["hidden"]
+
+        def walk():
+            for base, dirs, files in os.walk(root):
+                dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__")
+                           and (hidden or not d.startswith("."))]
+                for name in dirs + files:
+                    if hidden or not name.startswith("."):
+                        path = os.path.join(base, name)
+                        found.append((os.path.relpath(path, root), path))
+                if stop.is_set() or len(found) > 50000:
+                    return
+
+        threading.Thread(target=walk, daemon=True).start()
+        path = self.picker(tr("find"), lambda: list(found))
+        stop.set()
+        if path:
+            self.go(os.path.dirname(path), path)
+
+    def set_bookmark(self):
+        self.draw(bottom=tr("bookmark_set"))
+        key = self.wait_key()
+        if isinstance(key, str) and len(key) == 1:
+            self.conf["bookmarks"][key] = self.t.cwd
+            self.status = tr("bookmark_saved", key)
+
+    def bookmarks(self):
+        items = [(f"{k}  {v}", v) for k, v in sorted(self.conf["bookmarks"].items())]
+        path = self.picker(tr("bookmarks"), lambda: items)
+        if path:
+            self.go(path)
+
+    def hidden(self):
+        self.conf["hidden"] = not self.conf["hidden"]
+        self.load()
+
+    def sort(self):
+        order = ["name", "size", "date", "ext"]
+        self.conf["sort"] = order[(order.index(self.conf["sort"]) + 1) % 4] if self.conf["sort"] in order else "name"
+        self.load()
+
+    def reverse(self):
+        self.conf["reverse"] = not self.conf["reverse"]
+        self.load()
+
+    def sizes_job(self, job):
+        for e in list(self.t.entries):
+            if e.is_dir and not job.cancel.is_set():
+                job.label = f"du {safe(e.name)}"
+                self.du[e.path] = tree_size(e.path, job.cancel)
+                self.wake()
+
+    def new_tab(self):
+        self.tabs.insert(self.tab_i + 1, Tab(self.t.cwd))
+        self.tab_i += 1
+        self.load()
+
+    def close_tab(self):
+        if len(self.tabs) > 1:
+            del self.tabs[self.tab_i]
+            self.tab_i = min(self.tab_i, len(self.tabs) - 1)
+            self.reload()
+
+    # ── marks and clipboard ─────────────────────────────────────────
+    def mark(self):
+        if self.current:
+            self.t.marks ^= {self.current.path}
+            self.move(1)
+
+    def mark_all(self):
+        self.t.marks = {e.path for e in self.t.entries}
+
+    def invert(self):
+        self.t.marks = {e.path for e in self.t.entries} - self.t.marks
+
+    def selection(self):
+        picked = [e.path for e in self.t.entries if e.path in self.t.marks]
+        return picked or ([self.current.path] if self.current else [])
+
+    def writable(self):
+        """Every operation that touches the disk must pass through here."""
+        if self.t.arc:
+            self.status = tr("readonly")
+        return not self.t.arc
+
+    def copy(self, moving=False):
+        if self.writable() and self.selection():
+            self.clip, self.clip_move = self.selection(), moving
+            self.status = tr("clip", len(self.clip), "move" if moving else "copy")
+            self.t.marks.clear()
+
+    def cut(self):
+        self.copy(True)
+
+    def paste(self):
+        if not self.writable():
+            return
+        sources, moving, dest = list(self.clip), self.clip_move, self.t.cwd
+        if moving:
+            sources = [s for s in sources if os.path.dirname(s) != dest]
+            self.clip = []
+        if not sources:
+            self.status = tr("nothing")
+            return
+
+        def run(job):
+            for src in sources:
+                dst = unique(os.path.join(dest, os.path.basename(src)))
+                transfer(src, dst, job, moving)
+                job.journal.append(("moved", dst, src, None) if moving else ("created", dst))
+
+        self.submit("mv" if moving else "cp", run, sources)
+
+    def trash(self):
+        items = self.selection()
+        if not (self.writable() and items and self.yes(tr("trash_q", len(items)))):
+            return
+
+        def run(job):
+            for path in items:
+                target, meta = trash(path, job)
+                job.journal.append(("moved", target, path, meta))
+
+        self.t.marks.clear()
+        self.submit("trash", run)
+
+    def delete(self):
+        items = self.selection()
+        if not (self.writable() and items):
+            return
+        answer = self.prompt(tr("delete_q", len(items)))
+        if (answer or "").strip().lower() != ("yes", "sim", "sí")[LANG]:
+            self.status = tr("cancelled")
+            return
+
+        def run(job):
+            for path in items:
+                if job.cancel.is_set():
+                    raise Cancelled
+                remove(path)
+
+        self.t.marks.clear()
+        self.submit("rm", run)
+
+    def undo(self):
+        if not self.journal:
+            self.status = tr("no_undo")
+            return
+        label, steps = self.journal.pop()
+        self.submit(tr("undone", label), lambda job: revert(steps, job))
+
+    def ask_name(self, initial=""):
+        name = self.prompt(tr("name"), initial)
+        if not name:
+            return None
+        if "/" in name or name in (".", ".."):
+            self.status = tr("bad_name")
+            return None
+        path = os.path.join(self.t.cwd, name)
+        if os.path.lexists(path):
+            self.status = tr("exists", name)
+            return None
+        return path
+
+    def create(self, maker):
+        if not self.writable():
+            return
+        path = self.ask_name()
+        if path:
+            try:
+                maker(path)
+                self.journal.append((os.path.basename(path), [("created", path)]))
+                self.reload(path)
+            except OSError as exc:
+                self.status = tr("failed", exc.strerror)
+
+    def new_file(self):
+        self.create(lambda p: open(p, "x").close())
+
+    def new_dir(self):
+        self.create(os.mkdir)
+
+    def apply_renames(self, pairs):
+        try:
+            steps = rename_many(pairs)
+            if steps:
+                self.journal.append(("rename", steps))
+                self.status = tr("done", len(steps[0][1]))
+                self.reload(steps[0][1][0][1])
+        except OSError as exc:
+            self.status = tr("failed", exc)
+
+    def rename(self):
+        e = self.current
+        if e and self.writable():
+            path = self.ask_name(e.name)
+            if path:
+                self.apply_renames([(e.path, path)])
+
+    def bulk_rename(self):
+        items = self.selection()
+        if not (items and self.writable()):
+            return
+        names = [os.path.basename(p) for p in items]
+        if any("\n" in n for n in names):
+            self.status = tr("bad_name")
+            return
+        with tempfile.NamedTemporaryFile("w+", suffix=".txt", errors="surrogateescape") as tmp:
+            tmp.write("\n".join(names) + "\n")
+            tmp.flush()
+            self.suspend([*os.environ.get("EDITOR", "vi").split(), tmp.name])
+            with open(tmp.name, errors="surrogateescape") as fh:
+                new = fh.read().rstrip("\n").split("\n")
+        if len(new) != len(names):
+            self.status = tr("count_mismatch")
+        elif any(not n or "/" in n or n in (".", "..") for n in new):
+            self.status = tr("bad_name")
+        else:
+            self.apply_renames([(p, os.path.join(self.t.cwd, n)) for p, n in zip(items, new)])
+
+    def compress(self):
+        items = self.selection()
+        if not (items and self.writable()):
+            return
+        name = self.prompt(tr("archive_name"), os.path.basename(items[0]) + ".tar.gz")
+        if not name or "/" in name or not name.lower().endswith((".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz")):
+            self.status = tr("cancelled")
+            return
+        out = unique(os.path.join(self.t.cwd, name))
+
+        def run(job):
+            try:
+                compress(items, out, job)
+            except BaseException:
+                if os.path.exists(out):
+                    os.remove(out)
+                raise
+            job.journal.append(("created", out))
+
+        self.t.marks.clear()
+        self.submit("zip", run, items)
+
+    def extract(self):
+        t, e = self.t, self.current
+        if not e or not (t.arc or is_archive(e.path)):
+            return
+        arc_path = t.arc.path if t.arc else e.path
+        inners = self.selection() if t.arc else []
+        base = os.path.dirname(arc_path)
+        folder = os.path.basename(arc_path)
+        for ext in sorted(ARCHIVE_EXT, key=len, reverse=True):
+            if folder.lower().endswith(ext):
+                folder = folder[:-len(ext)]
+                break
+        arc = t.arc
+
+        def run(job):
+            source = arc or Archive(arc_path)
+            stage = tempfile.mkdtemp(prefix=".fmx-", dir=base)
+            try:
+                source.extract(inners, stage, job)
+                moves = ([(os.path.join(stage, i), os.path.join(base, os.path.basename(i))) for i in inners]
+                         or [(stage, os.path.join(base, folder or "extracted"))])
+                for src, dst in moves:
+                    dst = unique(dst)
+                    os.rename(src, dst)
+                    job.journal.append(("created", dst))
+            finally:
+                if os.path.isdir(stage):
+                    shutil.rmtree(stage)
+
+        t.marks.clear()
+        self.submit("extract", run)
+
+    # ── external actions ────────────────────────────────────────────
+    def edit(self):
+        e = self.current
+        if e and self.writable():
+            self.suspend([*os.environ.get("EDITOR", "vi").split(), e.path])
+
+    def open_ext(self):
+        e = self.current
+        if e and self.writable():
+            try:
+                subprocess.Popen(["xdg-open", e.path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+            except OSError as exc:
+                self.status = tr("failed", exc)
+
+    def run(self):
+        e = self.current
+        if e and self.writable() and e.is_exec and self.yes(tr("run_q", safe(e.name))):
+            self.suspend([e.path], pause=True, cwd=self.t.cwd)
+
+    def shell(self):
+        self.suspend([os.environ.get("SHELL", "bash")], cwd=self.t.cwd)
+
+    def info(self):
+        e = self.current
+        if not (e and self.writable()):
+            return
+        try:
+            st = os.lstat(e.path)
+            lines = [safe(e.path), "", f"{stat.filemode(st.st_mode)}  uid={st.st_uid} gid={st.st_gid}",
+                     f"{human(tree_size(e.path))}  ({datetime.fromtimestamp(st.st_mtime):%Y-%m-%d %H:%M:%S})"]
+            if e.is_link:
+                lines.append("-> " + safe(os.readlink(e.path)))
+            elif stat.S_ISREG(st.st_mode):
+                with open(e.path, "rb") as fh:
+                    digest = hashlib.sha256()
+                    while chunk := fh.read(1 << 20):
+                        digest.update(chunk)
+                lines.append("sha256  " + digest.hexdigest())
+        except OSError as exc:
+            lines = [str(exc)]
+        self.draw(overlay=lines + ["", tr("press")])
+        self.wait_key()
+
+    def cancel(self):
+        if self.job:
+            self.job.cancel.set()
+
+    def help(self):
+        items = [(f"{'␣' if k == ' ' else k:<3} {d[LANG]}", m) for k, m, d in COMMANDS]
+        method = self.picker(tr("commands"), lambda: items)
+        if method:
+            self.dispatch(method)
+
+    def quit(self):
+        if (self.job or not self.jobs.empty()) and not self.yes(tr("quit_q")):
+            return
+        self.running = False
+
+    # ── main loop ───────────────────────────────────────────────────
+    def dispatch(self, method):
+        if method == "sizes":
+            self.jobs.put(Job("du", self.sizes_job))
+        else:
+            getattr(self, method)()
+
+    def handle(self, key):
+        page = self.size()[0] - 5
+        keymap = {k: m for k, m, _ in COMMANDS}
+        moves = {"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -page, "pgdn": page,
+                 "ctrl-u": -page // 2, "ctrl-d": page // 2, "home": -10**9, "end": 10**9, "G": 10**9}
+        if isinstance(key, tuple):
+            _, button, x, y = key
+            if button in (64, 65):
+                self.move(-3 if button == 64 else 3)
+            elif button == 0 and y > 3:
+                cols = self.size()[1]
+                left = cols // 6 if cols >= 90 else 0
+                if x <= left:
+                    self.parent()
+                elif self.t.offset + y - 4 < len(self.t.entries):
+                    index = self.t.offset + y - 4
+                    double = self.last_click[0] == index and time.monotonic() - self.last_click[1] < 0.4
+                    self.t.cursor, self.last_click = index, (index, time.monotonic())
+                    if double:
+                        self.enter()
+        elif key in moves:
+            self.move(moves[key])
+        elif key in ("enter", "right", "l"):
+            self.enter()
+        elif key in ("left", "h", "backspace"):
+            self.parent()
+        elif key == "tab" or (len(key) == 1 and key in "123456789" and int(key) <= len(self.tabs)):
+            self.tab_i = (self.tab_i + 1) % len(self.tabs) if key == "tab" else int(key) - 1
+            self.reload()
+        elif key == "esc":
+            self.t.marks.clear()
+            self.t.filter = ""
+            self.load()
+        elif key == ":":
+            self.help()
+        elif key in keymap:
+            self.dispatch(keymap[key])
+
+    def collect_jobs(self):
+        while not self.finished.empty():
+            job = self.finished.get()
+            if job.journal:  # partial work of a failed job stays undoable
+                self.journal.append((job.label, job.journal))
+            self.status = tr("failed", job.error) if job.error else tr("done", job.label)
+            self.reload()
+
+    def main(self):
+        self.saved = termios.tcgetattr(0)
+        signal.signal(signal.SIGWINCH, lambda *_: self.wake())
+
+        def stop(*_):
+            raise SystemExit(1)
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGHUP, stop)
+        self.load()
+        size = None
+        try:
+            self.screen(True)
+            while self.running:
+                self.collect_jobs()
+                if size != self.size():
+                    size, self.frame = self.size(), []
+                self.draw()
+                key = self.read_key(0.2 if self.job else None)
+                if key:
+                    self.status = ""
+                    self.handle(key)
+        finally:
+            if self.job:
+                self.job.cancel.set()
+                deadline = time.time() + 5
+                while self.job and time.time() < deadline:
+                    time.sleep(0.05)
+            self.screen(False)
+            try:
+                os.makedirs(os.path.dirname(self.conf_path), exist_ok=True)
+                with open(self.conf_path, "w") as fh:
+                    json.dump(self.conf, fh, indent=2)
+            except OSError:
+                pass
+
+
+SHELL_INIT = """fm() {
+    local tmp dir
+    tmp="$(mktemp)" || return
+    command fmx --cd-file "$tmp" "$@"
+    dir="$(cat -- "$tmp")"
+    rm -f -- "$tmp"
+    [[ -d "$dir" ]] && cd -- "$dir"
+}"""
+
+
+def main(argv):
+    cd_file, start = None, "."
+    args = iter(argv)
+    for arg in args:
+        if arg in ("-h", "--help"):
+            print("fmx [folder]\nfmx --shell-init   # bash function 'fm': cd to the last folder on exit\n"
+                  "fmx --version\n\n" + "\n".join(f"  {'␣' if k == ' ' else k:<3} {d[LANG]}" for k, _, d in COMMANDS))
+            return 0
+        if arg == "--version":
+            print("fmx", VERSION)
+            return 0
+        if arg == "--shell-init":
+            print(SHELL_INIT)
+            return 0
+        if arg == "--cd-file":
+            cd_file = next(args, None)
+        else:
+            start = arg
+    if not os.path.isdir(start) or not sys.stdin.isatty():
+        print("fmx: needs a terminal and a valid folder", file=sys.stderr)
+        return 2
+    app = App(os.path.abspath(start))
+    app.main()
+    if cd_file:
+        with open(cd_file, "w", errors="surrogateescape") as fh:
+            fh.write(app.t.cwd)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
